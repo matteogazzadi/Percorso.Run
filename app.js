@@ -1,0 +1,1142 @@
+/* ==========================================================================
+   Percorso.run — draw running routes on a map and get their distance.
+   Plain JavaScript, no build step. Depends only on Leaflet (global `L`).
+
+   Data model (in memory):
+     state.waypoints : [L.LatLng]        points the user placed (draggable)
+     state.segments  : [Segment]         one per pair of consecutive waypoints
+       Segment = {
+         coords:  [[lat, lng], ...]      line geometry from waypoint i to i+1
+         snapped: boolean                true if coords come from the router
+         pending: boolean                waiting for a routing answer
+         ver:     number                 bumped on every change to ignore stale answers
+       }
+   Everything the user creates is kept in localStorage (see STORAGE keys).
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // Configuration
+  // ---------------------------------------------------------------------------
+  const STORAGE = {
+    routes: 'percorso.routes.v1',     // array of saved routes
+    settings: 'percorso.settings.v1', // toggles, pace, last map view
+    draft: 'percorso.draft.v1',       // route being edited (survives reloads)
+  };
+
+  // Free OSRM servers, tried in order. The FOSSGIS one has a real foot profile;
+  // the OSRM demo server is a fallback (car profile, but still follows roads).
+  const ROUTERS = [
+    'https://routing.openstreetmap.de/routed-foot/route/v1/driving',
+    'https://router.project-osrm.org/route/v1/foot',
+  ];
+  const ROUTE_TIMEOUT_MS = 10000;
+  const HISTORY_LIMIT = 100;
+  const DEFAULT_VIEW = { lat: 46, lng: 11, zoom: 5 };
+  const COLORS = { route: '#f2542d', casing: '#ffffff' };
+
+  // ---------------------------------------------------------------------------
+  // Small helpers
+  // ---------------------------------------------------------------------------
+  const $ = (id) => document.getElementById(id);
+
+  function readJSON(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function writeJSON(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      toast('Could not save: browser storage is full or disabled.');
+      return false;
+    }
+  }
+
+  function uid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
+  const round6 = (x) => Math.round(x * 1e6) / 1e6;
+  const toPair = (ll) => [round6(ll.lat), round6(ll.lng)];
+  const isNum = (x) => typeof x === 'number' && isFinite(x);
+  const isPair = (p) => Array.isArray(p) && p.length >= 2 && isNum(p[0]) && isNum(p[1]) &&
+    Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180;
+
+  /** Great-circle distance in metres between two [lat, lng] pairs (haversine). */
+  function haversine(a, b) {
+    const R = 6371008.8; // mean Earth radius (m)
+    const rad = Math.PI / 180;
+    const dLat = (b[0] - a[0]) * rad;
+    const dLng = (b[1] - a[1]) * rad;
+    const h = Math.sin(dLat / 2) ** 2 +
+      Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+
+  /** Length in metres of a list of [lat, lng] points. */
+  function lineLength(coords) {
+    let d = 0;
+    for (let i = 1; i < coords.length; i++) d += haversine(coords[i - 1], coords[i]);
+    return d;
+  }
+
+  const formatKm = (m) => (m / 1000).toFixed(2);
+
+  function formatDuration(totalSec) {
+    const s = Math.round(totalSec);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+  }
+
+  /** Parses a pace like "5:30", "5", "5.5" into seconds per km (or null). */
+  function parsePace(text) {
+    const t = String(text || '').trim().replace(',', '.');
+    let m = t.match(/^(\d{1,2}):([0-5]?\d)$/);
+    if (m) return +m[1] * 60 + +m[2];
+    m = t.match(/^\d{1,2}(\.\d+)?$/);
+    if (m) return parseFloat(t) * 60;
+    return null;
+  }
+
+  function formatDate(ts) {
+    return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function downloadFile(filename, text, mime) {
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function slugify(name) {
+    return (name || 'route').normalize('NFKD').replace(/[̀-ͯ]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'route';
+  }
+
+  const escapeXml = (s) => String(s).replace(/[<>&"']/g, (c) =>
+    ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+
+  let toastTimer = null;
+  function toast(msg, ms = 2600) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  // ---------------------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------------------
+  const settings = Object.assign(
+    { snap: false, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new' },
+    readJSON(STORAGE.settings, {})
+  );
+  const saveSettings = () => writeJSON(STORAGE.settings, settings);
+
+  const state = {
+    waypoints: [],
+    segments: [],
+    currentId: null,  // id of the saved route being edited (null = new route)
+    dirty: false,     // unsaved changes?
+  };
+
+  const history = [];  // undo stack of snapshots
+  let isDragging = false;
+  let pendingCount = 0;
+  let idleWaiters = [];
+
+  function makeSegment(a, b) {
+    return { coords: [[a.lat, a.lng], [b.lat, b.lng]], snapped: false, pending: false, ver: 0 };
+  }
+
+  /** Copy of the editable state, for undo. */
+  function snapshot() {
+    return {
+      waypoints: state.waypoints.map((p) => [p.lat, p.lng]),
+      segments: state.segments.map((s) => ({ coords: s.coords.slice(), snapped: s.snapped, pending: s.pending })),
+      currentId: state.currentId,
+      dirty: state.dirty,
+    };
+  }
+
+  function pushHistory(snap) {
+    history.push(snap || snapshot());
+    if (history.length > HISTORY_LIMIT) history.shift();
+  }
+
+  function restore(snap) {
+    state.waypoints = snap.waypoints.map((p) => L.latLng(p[0], p[1]));
+    state.segments = snap.segments.map((s) => ({ coords: s.coords.slice(), snapped: s.snapped, pending: false, ver: 0 }));
+    state.currentId = snap.currentId;
+    state.dirty = snap.dirty;
+    // Segments that were still waiting for the router get asked again.
+    snap.segments.forEach((s, i) => { if (s.pending) requestRoute(state.segments[i]); });
+  }
+
+  function markChanged() {
+    state.dirty = true;
+    render();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Map setup
+  // ---------------------------------------------------------------------------
+  const startView = settings.view || DEFAULT_VIEW;
+  const map = L.map('map', { zoomControl: false, doubleClickZoom: false })
+    .setView([startView.lat, startView.lng], startView.zoom);
+
+  L.control.zoom({ position: 'topright' }).addTo(map);
+
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map);
+
+  // A white "casing" under the coloured line makes the route readable on any
+  // background. The casing is wide, so it is also the tap target for inserting points.
+  const casingLine = L.polyline([], { color: COLORS.casing, weight: 10, opacity: 0.85, bubblingMouseEvents: false }).addTo(map);
+  const routeLine = L.polyline([], { color: COLORS.route, weight: 5, opacity: 1, interactive: false }).addTo(map);
+  const pendingLine = L.polyline([], { color: COLORS.route, weight: 4, opacity: 0.7, dashArray: '6 8', interactive: false }).addTo(map);
+  const kmLayer = L.layerGroup().addTo(map);
+  const markerLayer = L.layerGroup().addTo(map);
+  let locateLayer = null;
+
+  // Custom buttons under the zoom control: "locate me" and "fit route".
+  const MapButtons = L.Control.extend({
+    options: { position: 'topright' },
+    onAdd() {
+      const bar = L.DomUtil.create('div', 'leaflet-bar');
+      const make = (title, svg, onClick) => {
+        const a = L.DomUtil.create('a', 'map-btn', bar);
+        a.href = '#';
+        a.title = title;
+        a.setAttribute('role', 'button');
+        a.setAttribute('aria-label', title);
+        a.innerHTML = svg;
+        L.DomEvent.on(a, 'click', (e) => { L.DomEvent.preventDefault(e); onClick(a); });
+        return a;
+      };
+      make('Locate me',
+        '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
+        locateMe);
+      make('Zoom to route',
+        '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+        () => fitRoute(true));
+      L.DomEvent.disableClickPropagation(bar);
+      return bar;
+    },
+  });
+  new MapButtons().addTo(map);
+
+  // Remember the last map position between visits.
+  map.on('moveend', () => {
+    const c = map.getCenter();
+    settings.view = { lat: round6(c.lat), lng: round6(c.lng), zoom: map.getZoom() };
+    saveSettings();
+  });
+
+  // Clicking the map adds a point — unless the click only closed a popup.
+  let popupIsOpen = false;
+  let ignoreNextClick = false;
+  map.on('popupopen', () => { popupIsOpen = true; });
+  map.on('popupclose', () => { popupIsOpen = false; });
+  map.on('preclick', () => { ignoreNextClick = popupIsOpen; });
+  map.on('click', (e) => {
+    if (ignoreNextClick) { ignoreNextClick = false; return; }
+    addWaypoint(e.latlng);
+  });
+
+  // Clicking the route line inserts a new point into that part of the route.
+  casingLine.on('click', (e) => {
+    L.DomEvent.stop(e);
+    if (popupIsOpen) { map.closePopup(); return; }
+    const i = nearestSegment(e.latlng);
+    if (i >= 0) insertWaypoint(i, e.latlng);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Editing operations
+  // ---------------------------------------------------------------------------
+  function addWaypoint(latlng) {
+    pushHistory();
+    const prev = state.waypoints[state.waypoints.length - 1];
+    state.waypoints.push(latlng);
+    if (prev) {
+      const seg = makeSegment(prev, latlng);
+      state.segments.push(seg);
+      if (settings.snap) requestRoute(seg);
+    }
+    markChanged();
+  }
+
+  function insertWaypoint(segIndex, latlng) {
+    pushHistory();
+    const a = state.waypoints[segIndex];
+    const b = state.waypoints[segIndex + 1];
+    state.waypoints.splice(segIndex + 1, 0, latlng);
+    const s1 = makeSegment(a, latlng);
+    const s2 = makeSegment(latlng, b);
+    state.segments.splice(segIndex, 1, s1, s2);
+    if (settings.snap) { requestRoute(s1); requestRoute(s2); }
+    markChanged();
+  }
+
+  function removeWaypoint(i) {
+    pushHistory();
+    const n = state.waypoints.length;
+    state.waypoints.splice(i, 1);
+    if (n === 1) {
+      state.segments = [];
+    } else if (i === 0) {
+      state.segments.shift();
+    } else if (i === n - 1) {
+      state.segments.pop();
+    } else {
+      // Join the two neighbours with a new segment.
+      const seg = makeSegment(state.waypoints[i - 1], state.waypoints[i]);
+      state.segments.splice(i - 1, 2, seg);
+      if (settings.snap) requestRoute(seg);
+    }
+    map.closePopup();
+    markChanged();
+  }
+
+  function undo() {
+    const snap = history.pop();
+    if (!snap) return;
+    map.closePopup();
+    restore(snap);
+    render();
+  }
+
+  /** Empties the map and starts a new, unsaved route (undoable). */
+  function clearRoute() {
+    if (!state.waypoints.length && !state.currentId) return;
+    pushHistory();
+    state.waypoints = [];
+    state.segments = [];
+    state.currentId = null;
+    state.dirty = false;
+    $('nameInput').value = '';
+    map.closePopup();
+    render();
+  }
+
+  /** Adds the start point again at the end so the route returns home. */
+  function closeLoop() {
+    const wps = state.waypoints;
+    if (wps.length < 2) return toast('Add at least two points first.');
+    if (wps[0].equals(wps[wps.length - 1])) return toast('The route is already a loop.');
+    addWaypoint(L.latLng(wps[0].lat, wps[0].lng));
+  }
+
+  /** Runs the route back to the start along the same way. */
+  function outAndBack() {
+    const n = state.waypoints.length;
+    if (n < 2) return toast('Add at least two points first.');
+    pushHistory();
+    for (let i = n - 2; i >= 0; i--) {
+      const src = state.segments[i];
+      const p = state.waypoints[i];
+      state.waypoints.push(L.latLng(p.lat, p.lng));
+      if (src.pending) {
+        const seg = makeSegment(state.waypoints[state.waypoints.length - 2], state.waypoints[state.waypoints.length - 1]);
+        state.segments.push(seg);
+        requestRoute(seg);
+      } else {
+        // Re-use the existing geometry, reversed: no routing request needed.
+        state.segments.push({ coords: src.coords.slice().reverse(), snapped: src.snapped, pending: false, ver: 0 });
+      }
+    }
+    markChanged();
+  }
+
+  /** Index of the segment closest (on screen) to a latlng. */
+  function nearestSegment(latlng) {
+    const p = map.latLngToLayerPoint(latlng);
+    let best = -1;
+    let bestDist = Infinity;
+    state.segments.forEach((seg, i) => {
+      for (let k = 1; k < seg.coords.length; k++) {
+        const a = map.latLngToLayerPoint(seg.coords[k - 1]);
+        const b = map.latLngToLayerPoint(seg.coords[k]);
+        const d = L.LineUtil.pointToSegmentDistance(p, a, b);
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+    });
+    return best;
+  }
+
+  function setStraight(seg, i) {
+    const a = state.waypoints[i];
+    const b = state.waypoints[i + 1];
+    seg.coords = [[a.lat, a.lng], [b.lat, b.lng]];
+    seg.snapped = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Snap to roads/paths (OSRM)
+  // ---------------------------------------------------------------------------
+  let queue = Promise.resolve();
+  let routerOrder = ROUTERS.slice();
+  let lastRoutingWarning = 0;
+
+  /** Runs routing requests one after another, to be gentle with free servers. */
+  function enqueue(task) {
+    queue = queue.then(task, task).catch(() => {});
+    return queue;
+  }
+
+  async function fetchWithTimeout(url, ms) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      return await fetch(url, { signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Asks the routing servers for a walking path from a to b. Returns [[lat, lng]]. */
+  async function fetchRoute(a, b) {
+    if (a.equals(b)) return [[a.lat, a.lng], [b.lat, b.lng]];
+    const coords = `${a.lng.toFixed(6)},${a.lat.toFixed(6)};${b.lng.toFixed(6)},${b.lat.toFixed(6)}`;
+    for (const base of routerOrder.slice()) {
+      try {
+        const res = await fetchWithTimeout(`${base}/${coords}?overview=full&geometries=geojson&steps=false`, ROUTE_TIMEOUT_MS);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (data.code !== 'Ok' || !data.routes || !data.routes.length) throw new Error(data.code || 'No route');
+        // Prefer the server that answered next time.
+        routerOrder = [base].concat(routerOrder.filter((r) => r !== base));
+        const line = data.routes[0].geometry.coordinates.map((c) => [c[1], c[0]]);
+        // Connect the exact clicked points to the road so markers sit on the line.
+        return [[a.lat, a.lng]].concat(line, [[b.lat, b.lng]]);
+      } catch (e) {
+        // try the next server
+      }
+    }
+    throw new Error('Routing unavailable');
+  }
+
+  /** Replaces a segment's straight line with a snapped one (async). */
+  function requestRoute(seg) {
+    seg.ver++;
+    seg.pending = true;
+    const ver = seg.ver;
+    pendingCount++;
+    updateBusy();
+
+    enqueue(async () => {
+      try {
+        let i = state.segments.indexOf(seg);
+        if (i < 0 || seg.ver !== ver) return; // removed or superseded meanwhile
+        const a = state.waypoints[i];
+        const b = state.waypoints[i + 1];
+        let coords;
+        try {
+          coords = await fetchRoute(a, b);
+        } catch (err) {
+          i = state.segments.indexOf(seg);
+          if (i >= 0 && seg.ver === ver) setStraight(seg, i);
+          const now = Date.now();
+          if (now - lastRoutingWarning > 15000) {
+            lastRoutingWarning = now;
+            toast('Snapping unavailable right now: using straight lines.', 3500);
+          }
+          return;
+        }
+        i = state.segments.indexOf(seg);
+        if (i < 0 || seg.ver !== ver) return;
+        if (!state.waypoints[i].equals(a) || !state.waypoints[i + 1].equals(b)) return;
+        seg.coords = coords;
+        seg.snapped = true;
+      } finally {
+        if (seg.ver === ver) seg.pending = false;
+        pendingCount--;
+        updateBusy();
+        render();
+      }
+    });
+  }
+
+  function updateBusy() {
+    $('busy').hidden = pendingCount === 0;
+    if (pendingCount === 0) {
+      idleWaiters.forEach((resolve) => resolve());
+      idleWaiters = [];
+    }
+  }
+
+  /** Resolves once all routing requests have finished. */
+  function routingIdle() {
+    return pendingCount === 0 ? Promise.resolve() : new Promise((resolve) => idleWaiters.push(resolve));
+  }
+
+  function setSnap(on) {
+    settings.snap = on;
+    saveSettings();
+    $('snapToggle').checked = on;
+    if (!state.segments.length) return;
+    pushHistory();
+    state.segments.forEach((seg, i) => {
+      if (on) {
+        if (!seg.snapped) requestRoute(seg);
+      } else {
+        seg.ver++; // cancels answers still on their way
+        seg.pending = false;
+        setStraight(seg, i);
+      }
+    });
+    markChanged();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering
+  // ---------------------------------------------------------------------------
+  /** Whole route as one list of [lat, lng] points. */
+  function fullPath() {
+    const out = [];
+    state.segments.forEach((seg) => {
+      seg.coords.forEach((c, k) => { if (k > 0 || !out.length) out.push(c); });
+    });
+    if (!out.length && state.waypoints.length) out.push([state.waypoints[0].lat, state.waypoints[0].lng]);
+    return out;
+  }
+
+  function totalDistance() {
+    return state.segments.reduce((sum, seg) => sum + lineLength(seg.coords), 0);
+  }
+
+  function renderLines() {
+    const solid = [];
+    const dashed = [];
+    let run = [];
+    state.segments.forEach((seg) => {
+      if (seg.pending) {
+        if (run.length > 1) solid.push(run);
+        run = [];
+        dashed.push(seg.coords);
+      } else {
+        run = run.length ? run.concat(seg.coords.slice(1)) : seg.coords.slice();
+      }
+    });
+    if (run.length > 1) solid.push(run);
+    routeLine.setLatLngs(solid);
+    pendingLine.setLatLngs(dashed);
+    casingLine.setLatLngs(solid.concat(dashed));
+  }
+
+  function waypointIcon(i, n) {
+    // Big transparent box = comfortable touch target; the dot is drawn in CSS.
+    if (i === 0) return L.divIcon({ className: 'wp wp-start', iconSize: [34, 34] });
+    if (i === n - 1) return L.divIcon({ className: 'wp wp-end', iconSize: [34, 34] });
+    return L.divIcon({ className: 'wp wp-mid', iconSize: [30, 30] });
+  }
+
+  function renderMarkers() {
+    markerLayer.clearLayers();
+    const n = state.waypoints.length;
+    state.waypoints.forEach((ll, i) => {
+      const marker = L.marker(ll, {
+        icon: waypointIcon(i, n),
+        draggable: true,
+        autoPan: true,
+        keyboard: false,
+        bubblingMouseEvents: false,
+        zIndexOffset: i === 0 ? 1000 : (i === n - 1 ? 500 : 0),
+        title: i === 0 ? 'Start' : (i === n - 1 ? 'Finish' : `Point ${i + 1}`),
+      });
+      attachDrag(marker, i);
+      marker.on('click', () => {
+        const box = document.createElement('div');
+        const btn = document.createElement('button');
+        btn.className = 'popup-btn';
+        btn.type = 'button';
+        btn.textContent = 'Remove point';
+        btn.addEventListener('click', () => removeWaypoint(i));
+        box.appendChild(btn);
+        L.popup({ offset: [0, -8], closeButton: false }).setLatLng(ll).setContent(box).openOn(map);
+      });
+      markerLayer.addLayer(marker);
+    });
+  }
+
+  /** Dragging a point updates neighbouring segments live, then re-snaps them. */
+  function attachDrag(marker, i) {
+    let before = null;
+    const neighbours = () => [i - 1, i].filter((k) => k >= 0 && k < state.segments.length);
+
+    marker.on('dragstart', () => {
+      isDragging = true;
+      before = snapshot();
+      map.closePopup();
+    });
+    marker.on('drag', () => {
+      state.waypoints[i] = marker.getLatLng();
+      neighbours().forEach((k) => {
+        const seg = state.segments[k];
+        seg.ver++;            // ignore answers for the old position
+        seg.pending = settings.snap;
+        setStraight(seg, k);
+      });
+      renderLines();
+      renderStats();
+    });
+    marker.on('dragend', () => {
+      isDragging = false;
+      pushHistory(before);
+      state.waypoints[i] = marker.getLatLng();
+      neighbours().forEach((k) => {
+        const seg = state.segments[k];
+        setStraight(seg, k);
+        if (settings.snap) requestRoute(seg); else seg.pending = false;
+      });
+      markChanged();
+    });
+  }
+
+  function renderKmMarkers() {
+    kmLayer.clearLayers();
+    if (!settings.kmMarkers) return;
+    const path = fullPath();
+    const total = totalDistance();
+    if (total < 1000) return;
+    // Fewer labels on very long routes.
+    const step = total > 200000 ? 10000 : total > 60000 ? 5000 : 1000;
+    let next = step;
+    let walked = 0;
+    for (let k = 1; k < path.length && next < total; k++) {
+      const a = path[k - 1];
+      const b = path[k];
+      const d = haversine(a, b);
+      while (d > 0 && walked + d >= next && next < total) {
+        const t = (next - walked) / d;
+        const pos = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        const label = String(next / 1000);
+        const w = 14 + label.length * 7;
+        kmLayer.addLayer(L.marker(pos, {
+          icon: L.divIcon({ className: 'km-marker', html: label, iconSize: [w, 20] }),
+          interactive: false,
+          keyboard: false,
+          zIndexOffset: -1000, // keep route points on top
+        }));
+        next += step;
+      }
+      walked += d;
+    }
+  }
+
+  function renderStats() {
+    const meters = totalDistance();
+    $('distance').textContent = formatKm(meters);
+    const pace = parsePace(settings.pace);
+    $('paceInput').setAttribute('aria-invalid', settings.pace && pace === null ? 'true' : 'false');
+    $('duration').textContent = pace && meters > 0 ? formatDuration((meters / 1000) * pace) : '–';
+  }
+
+  function renderControls() {
+    const n = state.waypoints.length;
+    $('undoBtn').disabled = history.length === 0;
+    $('clearBtn').disabled = n === 0 && !state.currentId;
+    $('loopBtn').disabled = n < 2;
+    $('outBackBtn').disabled = n < 2;
+    $('exportGpxBtn').disabled = n < 2;
+    $('hint').hidden = n >= 3;
+
+    const current = state.currentId && loadRoutes().find((r) => r.id === state.currentId);
+    if (current) {
+      $('editingInfo').hidden = false;
+      $('editingInfo').textContent = `Editing “${current.name}”` + (state.dirty ? ' · unsaved changes' : ' · saved');
+      $('saveBtn').textContent = 'Update';
+      $('saveAsNewBtn').hidden = false;
+    } else {
+      if (state.currentId) state.currentId = null; // route was deleted
+      $('editingInfo').hidden = true;
+      $('saveBtn').textContent = 'Save';
+      $('saveAsNewBtn').hidden = true;
+    }
+  }
+
+  /** Redraws everything that depends on the route, and stores the draft. */
+  function render() {
+    renderLines();
+    if (!isDragging) renderMarkers();
+    renderKmMarkers();
+    renderStats();
+    renderControls();
+    saveDraft();
+  }
+
+  function fitRoute(animate) {
+    const path = fullPath();
+    if (!path.length) return toast('Draw a route first.');
+    if (isMobile()) setPanelOpen(false);
+    if (path.length === 1) return map.setView(path[0], Math.max(map.getZoom(), 15), { animate });
+    // On desktop, keep the route clear of the floating panel on the left.
+    const panel = $('panel');
+    const left = isMobile() ? 40 : panel.offsetWidth + 40;
+    map.fitBounds(L.latLngBounds(path), { paddingTopLeft: [left, 40], paddingBottomRight: [60, 40], maxZoom: 17, animate });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Route (de)serialisation, draft and saved routes
+  // ---------------------------------------------------------------------------
+  function serializeRoute() {
+    return {
+      waypoints: state.waypoints.map(toPair),
+      segments: state.segments.map((s) => s.coords.map((c) => [round6(c[0]), round6(c[1])])),
+    };
+  }
+
+  /** Puts stored route data into the editor. Returns false if the data is unusable. */
+  function applyRoute(data) {
+    if (!data || !Array.isArray(data.waypoints) || !data.waypoints.every(isPair)) return false;
+    state.waypoints = data.waypoints.map((p) => L.latLng(p[0], p[1]));
+    const segs = Array.isArray(data.segments) ? data.segments : [];
+    state.segments = [];
+    for (let i = 0; i < state.waypoints.length - 1; i++) {
+      const c = segs[i];
+      if (Array.isArray(c) && c.length >= 2 && c.every(isPair)) {
+        state.segments.push({ coords: c.map((p) => [p[0], p[1]]), snapped: c.length > 2, pending: false, ver: 0 });
+      } else {
+        state.segments.push(makeSegment(state.waypoints[i], state.waypoints[i + 1]));
+      }
+    }
+    return true;
+  }
+
+  function saveDraft() {
+    writeJSON(STORAGE.draft, Object.assign(serializeRoute(), {
+      currentId: state.currentId,
+      name: $('nameInput').value,
+      dirty: state.dirty,
+    }));
+  }
+
+  function loadRoutes() {
+    const routes = readJSON(STORAGE.routes, []);
+    return Array.isArray(routes) ? routes : [];
+  }
+
+  function storeRoutes(routes) {
+    return writeJSON(STORAGE.routes, routes);
+  }
+
+  function defaultName() {
+    return 'Run ' + new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  async function saveRoute(asNew) {
+    if (state.waypoints.length < 2) return toast('Add at least two points to save a route.');
+    if (pendingCount > 0) {
+      toast('Finishing snapping…');
+      await routingIdle();
+    }
+    const routes = loadRoutes();
+    const nameInput = $('nameInput');
+    const name = nameInput.value.trim() || defaultName();
+    nameInput.value = name;
+    const now = Date.now();
+    const data = Object.assign(serializeRoute(), { distance: Math.round(totalDistance()), updatedAt: now });
+    const existing = !asNew && state.currentId ? routes.find((r) => r.id === state.currentId) : null;
+
+    if (existing) {
+      Object.assign(existing, data, { name });
+    } else {
+      const route = Object.assign({ id: uid(), name, createdAt: now }, data);
+      routes.push(route);
+      state.currentId = route.id;
+    }
+    if (!storeRoutes(routes)) return;
+    state.dirty = false;
+    render();
+    renderList();
+    toast(existing ? `Updated “${name}”` : `Saved “${name}”`);
+  }
+
+  function confirmDiscard() {
+    return !state.dirty || state.waypoints.length === 0 ||
+      confirm('Discard unsaved changes to the current route?');
+  }
+
+  function loadRoute(id) {
+    const route = loadRoutes().find((r) => r.id === id);
+    if (!route || !confirmDiscard()) return;
+    pushHistory();
+    map.closePopup();
+    if (!applyRoute(route)) return toast('This route looks damaged and could not be loaded.');
+    state.currentId = route.id;
+    state.dirty = false;
+    $('nameInput').value = route.name;
+    render();
+    renderList();
+    fitRoute(true);
+  }
+
+  function renameRoute(id) {
+    const routes = loadRoutes();
+    const route = routes.find((r) => r.id === id);
+    if (!route) return;
+    const name = prompt('New name for this route:', route.name);
+    if (name === null || !name.trim()) return;
+    route.name = name.trim().slice(0, 80);
+    route.updatedAt = Date.now();
+    if (!storeRoutes(routes)) return;
+    if (state.currentId === id) $('nameInput').value = route.name;
+    renderControls();
+    renderList();
+    saveDraft();
+  }
+
+  function deleteRoute(id) {
+    const routes = loadRoutes();
+    const route = routes.find((r) => r.id === id);
+    if (!route || !confirm(`Delete “${route.name}”? This cannot be undone.`)) return;
+    storeRoutes(routes.filter((r) => r.id !== id));
+    if (state.currentId === id) {
+      // Keep the drawing on the map, but it is now an unsaved route.
+      state.currentId = null;
+      state.dirty = true;
+    }
+    render();
+    renderList();
+    toast(`Deleted “${route.name}”`);
+  }
+
+  // Icons used in the list (inline SVG keeps the app dependency-free).
+  const ICONS = {
+    edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13 7 4 4"/></svg>',
+    gpx: '<svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>',
+    del: '<svg viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/></svg>',
+  };
+
+  function renderList() {
+    const routes = loadRoutes();
+    const q = $('searchInput').value.trim().toLowerCase();
+    const sorters = {
+      new: (a, b) => b.createdAt - a.createdAt,
+      old: (a, b) => a.createdAt - b.createdAt,
+      name: (a, b) => a.name.localeCompare(b.name),
+      long: (a, b) => b.distance - a.distance,
+      short: (a, b) => a.distance - b.distance,
+    };
+    const shown = routes
+      .filter((r) => !q || String(r.name).toLowerCase().includes(q))
+      .sort(sorters[settings.sort] || sorters.new);
+
+    $('routeCount').textContent = routes.length ? `(${routes.length})` : '';
+    $('emptyList').hidden = shown.length > 0;
+    $('emptyList').textContent = routes.length ? 'No routes match your search.' : 'No saved routes yet.';
+
+    const list = $('routeList');
+    list.replaceChildren();
+    shown.forEach((r) => {
+      const li = document.createElement('li');
+      li.className = 'route-item' + (r.id === state.currentId ? ' current' : '');
+
+      const main = document.createElement('button');
+      main.type = 'button';
+      main.className = 'route-main';
+      main.title = 'Load this route';
+      const name = document.createElement('span');
+      name.className = 'route-name';
+      name.textContent = r.name;
+      const meta = document.createElement('span');
+      meta.className = 'route-meta';
+      meta.textContent = `${formatKm(r.distance || 0)} km · ${formatDate(r.createdAt)}`;
+      main.append(name, meta);
+      main.addEventListener('click', () => loadRoute(r.id));
+      li.appendChild(main);
+
+      const action = (cls, title, icon, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mini-btn ' + cls;
+        b.title = title;
+        b.setAttribute('aria-label', `${title}: ${r.name}`);
+        b.innerHTML = icon;
+        b.addEventListener('click', fn);
+        li.appendChild(b);
+      };
+      action('', 'Rename', ICONS.edit, () => renameRoute(r.id));
+      action('', 'Download GPX', ICONS.gpx, () => exportGpx(r.name, routePath(r)));
+      action('del', 'Delete', ICONS.del, () => deleteRoute(r.id));
+      list.appendChild(li);
+    });
+  }
+
+  /** Full path of a stored route (without loading it into the editor). */
+  function routePath(route) {
+    const out = [];
+    (route.segments || []).forEach((c) => c.forEach((p, k) => { if (k > 0 || !out.length) out.push(p); }));
+    return out.length ? out : (route.waypoints || []);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Import / export
+  // ---------------------------------------------------------------------------
+  function exportJson() {
+    const routes = loadRoutes();
+    if (!routes.length) return toast('No saved routes to export yet.');
+    const payload = { app: 'Percorso.run', version: 1, exportedAt: new Date().toISOString(), routes };
+    const date = new Date().toISOString().slice(0, 10);
+    downloadFile(`percorso-routes-${date}.json`, JSON.stringify(payload, null, 1), 'application/json');
+  }
+
+  function exportGpx(name, path) {
+    if (!path || path.length < 2) return toast('Draw a route with at least two points first.');
+    const pts = path.map((p) => `      <trkpt lat="${p[0]}" lon="${p[1]}"></trkpt>`).join('\n');
+    const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Percorso.run" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>${escapeXml(name)}</name><time>${new Date().toISOString()}</time></metadata>
+  <trk>
+    <name>${escapeXml(name)}</name>
+    <trkseg>
+${pts}
+    </trkseg>
+  </trk>
+</gpx>
+`;
+    downloadFile(`${slugify(name)}.gpx`, gpx, 'application/gpx+xml');
+  }
+
+  /** True if `segs` holds one valid line per pair of waypoints. */
+  function validSegments(waypoints, segs) {
+    return Array.isArray(segs) && segs.length === waypoints.length - 1 &&
+      segs.every((c) => Array.isArray(c) && c.length >= 2 && c.every(isPair));
+  }
+
+  /** Merges routes from a JSON backup into the saved list. */
+  function importJson(text) {
+    let data;
+    try { data = JSON.parse(text); } catch (e) { return toast('That file is not valid JSON.'); }
+    const incoming = Array.isArray(data) ? data : (data && data.routes);
+    if (!Array.isArray(incoming)) return toast('No routes found in that file.');
+
+    const routes = loadRoutes();
+    const ids = new Set(routes.map((r) => r.id));
+    let added = 0;
+    let skipped = 0;
+    incoming.forEach((r) => {
+      if (!r || !Array.isArray(r.waypoints) || r.waypoints.length < 2 || !r.waypoints.every(isPair)) { skipped++; return; }
+      const route = {
+        id: r.id && typeof r.id === 'string' ? r.id : uid(),
+        name: String(r.name || 'Imported route').slice(0, 80),
+        createdAt: isNum(r.createdAt) ? r.createdAt : Date.now(),
+        updatedAt: isNum(r.updatedAt) ? r.updatedAt : Date.now(),
+        waypoints: r.waypoints,
+        segments: validSegments(r.waypoints, r.segments) ? r.segments : [],
+      };
+      route.distance = Math.round(lineLength(routePath(route)));
+      if (ids.has(route.id)) {
+        const same = routes.find((x) => x.id === route.id);
+        if (same && JSON.stringify(same.waypoints) === JSON.stringify(route.waypoints)) { skipped++; return; }
+        route.id = uid(); // different route with a clashing id: keep both
+      }
+      ids.add(route.id);
+      routes.push(route);
+      added++;
+    });
+    if (added && !storeRoutes(routes)) return;
+    renderList();
+    toast(`Imported ${added} route${added === 1 ? '' : 's'}` + (skipped ? ` (${skipped} skipped)` : '') + '.');
+  }
+
+  /** Opens a GPX track in the editor as a new, unsaved route. */
+  function importGpx(text, fileName) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    if (doc.querySelector('parsererror')) return toast('That GPX file could not be read.');
+    let nodes = doc.getElementsByTagName('trkpt');
+    if (!nodes.length) nodes = doc.getElementsByTagName('rtept');
+    const pts = Array.from(nodes)
+      .map((n) => [parseFloat(n.getAttribute('lat')), parseFloat(n.getAttribute('lon'))])
+      .filter(isPair);
+    if (pts.length < 2) return toast('No track found in that GPX file.');
+    if (!confirmDiscard()) return;
+
+    // Keep the full track as geometry, with an editable point about every km.
+    const waypoints = [pts[0]];
+    const segments = [];
+    let current = [pts[0]];
+    let acc = 0;
+    for (let k = 1; k < pts.length; k++) {
+      acc += haversine(pts[k - 1], pts[k]);
+      current.push(pts[k]);
+      if (acc >= 1000 || k === pts.length - 1) {
+        waypoints.push(pts[k]);
+        segments.push(current);
+        current = [pts[k]];
+        acc = 0;
+      }
+    }
+    pushHistory();
+    applyRoute({ waypoints, segments });
+    state.currentId = null;
+    state.dirty = true;
+    const nameEl = doc.querySelector('trk > name, metadata > name, rte > name');
+    $('nameInput').value = (nameEl && nameEl.textContent.trim()) || fileName.replace(/\.gpx$/i, '');
+    render();
+    renderList();
+    fitRoute(true);
+    toast('GPX loaded. Press Save to keep it.');
+  }
+
+  function importFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      if (/\.gpx$/i.test(file.name) || /^\s*<\?xml|<gpx[\s>]/.test(text.slice(0, 500))) importGpx(text, file.name);
+      else importJson(text);
+    };
+    reader.onerror = () => toast('Could not read that file.');
+    reader.readAsText(file);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Geolocation
+  // ---------------------------------------------------------------------------
+  function locateMe(btn) {
+    if (!navigator.geolocation) return toast('Location is not available in this browser.');
+    btn.classList.add('active');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        btn.classList.remove('active');
+        const ll = L.latLng(pos.coords.latitude, pos.coords.longitude);
+        if (locateLayer) map.removeLayer(locateLayer);
+        locateLayer = L.layerGroup([
+          L.circle(ll, { radius: pos.coords.accuracy, color: '#1a73e8', weight: 1, fillOpacity: 0.1, interactive: false }),
+          L.marker(ll, { icon: L.divIcon({ className: 'me-dot', iconSize: [18, 18] }), interactive: false, keyboard: false }),
+        ]).addTo(map);
+        if (isMobile()) setPanelOpen(false);
+        map.setView(ll, Math.max(map.getZoom(), 16));
+      },
+      (err) => {
+        btn.classList.remove('active');
+        toast(err.code === 1 ? 'Location permission denied.' : 'Could not find your location.');
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Panel (bottom sheet on mobile)
+  // ---------------------------------------------------------------------------
+  const isMobile = () => window.matchMedia('(max-width: 767px)').matches;
+
+  function setPanelOpen(open) {
+    settings.panelOpen = open;
+    saveSettings();
+    $('panel').classList.toggle('collapsed', !open);
+    $('panelToggle').setAttribute('aria-expanded', String(open));
+  }
+
+  // Swipe up/down on the sheet header to open/close it on touch screens.
+  function enableSwipe() {
+    const head = document.querySelector('.panel-head');
+    let startY = null;
+    head.addEventListener('touchstart', (e) => { startY = e.touches[0].clientY; }, { passive: true });
+    head.addEventListener('touchend', (e) => {
+      if (startY === null || !isMobile()) return;
+      const dy = e.changedTouches[0].clientY - startY;
+      startY = null;
+      if (dy < -30) setPanelOpen(true);
+      else if (dy > 30) setPanelOpen(false);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Wire up the UI
+  // ---------------------------------------------------------------------------
+  function init() {
+    // Restore toggles & inputs.
+    $('snapToggle').checked = settings.snap;
+    $('kmToggle').checked = settings.kmMarkers;
+    $('paceInput').value = settings.pace;
+    $('sortSelect').value = settings.sort;
+    // Start with the sheet closed on phones so the map is visible.
+    setPanelOpen(isMobile() ? false : settings.panelOpen);
+
+    $('snapToggle').addEventListener('change', (e) => setSnap(e.target.checked));
+    $('kmToggle').addEventListener('change', (e) => {
+      settings.kmMarkers = e.target.checked;
+      saveSettings();
+      renderKmMarkers();
+    });
+    $('paceInput').addEventListener('input', (e) => {
+      settings.pace = e.target.value;
+      saveSettings();
+      renderStats();
+    });
+
+    $('undoBtn').addEventListener('click', undo);
+    $('clearBtn').addEventListener('click', clearRoute);
+    $('loopBtn').addEventListener('click', closeLoop);
+    $('outBackBtn').addEventListener('click', outAndBack);
+    $('panelToggle').addEventListener('click', () => setPanelOpen($('panel').classList.contains('collapsed')));
+
+    $('saveForm').addEventListener('submit', (e) => { e.preventDefault(); saveRoute(false); });
+    $('saveAsNewBtn').addEventListener('click', () => saveRoute(true));
+    $('nameInput').addEventListener('input', saveDraft);
+
+    $('searchInput').addEventListener('input', renderList);
+    $('sortSelect').addEventListener('change', (e) => {
+      settings.sort = e.target.value;
+      saveSettings();
+      renderList();
+    });
+
+    $('exportJsonBtn').addEventListener('click', exportJson);
+    $('exportGpxBtn').addEventListener('click', () => exportGpx($('nameInput').value.trim() || defaultName(), fullPath()));
+    $('importBtn').addEventListener('click', () => $('importFile').click());
+    $('importFile').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) importFile(file);
+      e.target.value = ''; // allow importing the same file again
+    });
+
+    // Ctrl/Cmd+Z = undo (when not typing in a field).
+    document.addEventListener('keydown', (e) => {
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing) {
+        e.preventDefault();
+        undo();
+      }
+    });
+
+    enableSwipe();
+
+    // Restore the route that was being drawn last time.
+    const draft = readJSON(STORAGE.draft, null);
+    if (draft && applyRoute(draft)) {
+      state.currentId = draft.currentId || null;
+      state.dirty = !!draft.dirty;
+      $('nameInput').value = draft.name || '';
+      if (!settings.view && state.waypoints.length) fitRoute(false);
+    }
+
+    render();
+    renderList();
+  }
+
+  init();
+})();
