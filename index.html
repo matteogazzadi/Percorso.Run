@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Percorso.run — draw running routes, get the distance</title>
   <meta name="description" content="Draw running routes on a map and instantly get their distance. Free, no account, works in your browser.">
-  <meta name="theme-color" content="#c63d17">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c63d17'/%3E%3Cpath d='M8 23c4-1 4-8 8-8s4 6 8-6' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#4f46e5">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M8 23c4-1 4-8 8-8s4 6 8-6' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 
   <!-- Leaflet (map library) from CDN, pinned with Subresource Integrity -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -15,26 +15,26 @@
 </head>
 <body>
   <!-- Full-screen map -->
-  <main id="map" aria-label="Map. Click or tap to add route points."></main>
+  <main id="map" data-i18n-label="mapLabel" aria-label="Map. Click or tap to add route points."></main>
 
   <!-- Control panel: floating card on desktop, bottom sheet on mobile -->
-  <section id="panel" class="panel" aria-label="Route controls">
+  <section id="panel" class="panel" data-i18n-label="panelLabel" aria-label="Route controls">
     <header class="panel-head">
       <div class="brand" aria-hidden="true">
         <svg viewBox="0 0 32 32" width="28" height="28"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M8 23c4-1 4-8 8-8s4 6 8-6" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>
       </div>
       <div class="stat">
         <span class="stat-value"><span id="distance">0.00</span> <small>km</small></span>
-        <span class="stat-label">Distance <span id="busy" class="spinner" hidden title="Snapping to paths…"></span></span>
+        <span class="stat-label"><span data-i18n="distance">Distance</span> <span id="busy" class="spinner" hidden data-i18n-title="snapping" title="Snapping to paths…"></span></span>
       </div>
       <div class="stat">
         <span class="stat-value" id="duration">–</span>
-        <span class="stat-label">Est. time</span>
+        <span class="stat-label" data-i18n="estTime">Est. time</span>
       </div>
-      <button id="undoBtn" class="icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo">
+      <button id="undoBtn" class="icon-btn" type="button" data-i18n-title="undo" title="Undo (Ctrl+Z)" aria-label="Undo">
         <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>
       </button>
-      <button id="panelToggle" class="icon-btn" type="button" aria-expanded="true" aria-controls="panelBody" title="Show / hide panel" aria-label="Show or hide panel">
+      <button id="panelToggle" class="icon-btn" type="button" aria-expanded="true" aria-controls="panelBody" data-i18n-title="togglePanel" title="Show / hide panel" aria-label="Show / hide panel">
         <svg viewBox="0 0 24 24" class="chevron"><path d="m6 15 6-6 6 6"/></svg>
       </button>
     </header>
@@ -42,54 +42,54 @@
     <div id="panelBody" class="panel-body">
       <!-- 1. Drawing -->
       <section class="card">
-        <h2>Route</h2>
-        <p class="hint" id="hint">Tap the map to add points. Drag a point to move it, tap it to remove it, tap the line to insert one.</p>
+        <h2 data-i18n="route">Route</h2>
+        <p class="hint" id="hint" data-i18n="hint">Tap the map to add points. Drag a point to move it, tap it to remove it, tap the line to insert one.</p>
 
         <label class="switch">
           <input type="checkbox" id="snapToggle">
           <span class="switch-ui" aria-hidden="true"></span>
-          <span>Snap to roads &amp; paths</span>
+          <span data-i18n="snapToggle">Snap to roads &amp; paths</span>
         </label>
         <label class="switch">
           <input type="checkbox" id="kmToggle">
           <span class="switch-ui" aria-hidden="true"></span>
-          <span>Show km markers</span>
+          <span data-i18n="kmToggle">Show km markers</span>
         </label>
 
         <label class="field inline">
-          <span>Pace <small>(min/km)</small></span>
+          <span><span data-i18n="pace">Pace</span> <small>(min/km)</small></span>
           <input id="paceInput" type="text" inputmode="decimal" placeholder="5:30" autocomplete="off" maxlength="6">
         </label>
 
         <div class="btn-row">
-          <button id="loopBtn" type="button" class="btn">Close loop</button>
-          <button id="outBackBtn" type="button" class="btn">Out &amp; back</button>
-          <button id="clearBtn" type="button" class="btn danger">Clear</button>
+          <button id="loopBtn" type="button" class="btn" data-i18n="closeLoop">Close loop</button>
+          <button id="outBackBtn" type="button" class="btn" data-i18n="outBack">Out &amp; back</button>
+          <button id="clearBtn" type="button" class="btn danger" data-i18n="clear">Clear</button>
         </div>
       </section>
 
       <!-- 2. Save -->
       <section class="card">
-        <h2>Save</h2>
+        <h2 data-i18n="save">Save</h2>
         <p class="hint" id="editingInfo" hidden></p>
         <form id="saveForm" class="save-row">
-          <input id="nameInput" type="text" placeholder="Route name" maxlength="80" aria-label="Route name">
+          <input id="nameInput" type="text" data-i18n-placeholder="routeName" placeholder="Route name" maxlength="80" aria-label="Route name">
           <button type="submit" class="btn primary" id="saveBtn">Save</button>
         </form>
-        <button type="button" class="btn link" id="saveAsNewBtn" hidden>Save as a new route</button>
+        <button type="button" class="btn link" id="saveAsNewBtn" hidden data-i18n="saveAsNew">Save as a new route</button>
       </section>
 
       <!-- 3. Saved routes -->
       <section class="card">
-        <h2>My routes <span id="routeCount" class="count"></span></h2>
+        <h2><span data-i18n="myRoutes">My routes</span> <span id="routeCount" class="count"></span></h2>
         <div class="list-tools">
-          <input id="searchInput" type="search" placeholder="Search routes" aria-label="Search saved routes">
-          <select id="sortSelect" aria-label="Sort routes">
-            <option value="new">Newest</option>
-            <option value="old">Oldest</option>
-            <option value="name">Name</option>
-            <option value="long">Longest</option>
-            <option value="short">Shortest</option>
+          <input id="searchInput" type="search" data-i18n-placeholder="searchRoutes" placeholder="Search routes" aria-label="Search routes">
+          <select id="sortSelect" data-i18n-label="sortRoutes" aria-label="Sort routes">
+            <option value="new" data-i18n="sortNew">Newest</option>
+            <option value="old" data-i18n="sortOld">Oldest</option>
+            <option value="name" data-i18n="sortName">Name</option>
+            <option value="long" data-i18n="sortLong">Longest</option>
+            <option value="short" data-i18n="sortShort">Shortest</option>
           </select>
         </div>
         <ul id="routeList" class="route-list"></ul>
@@ -98,17 +98,26 @@
 
       <!-- 4. Backup -->
       <section class="card">
-        <h2>Backup</h2>
+        <h2 data-i18n="backup">Backup</h2>
         <div class="btn-row">
-          <button id="exportJsonBtn" type="button" class="btn">Export all (JSON)</button>
-          <button id="importBtn" type="button" class="btn">Import JSON / GPX</button>
-          <button id="exportGpxBtn" type="button" class="btn">Current route as GPX</button>
+          <button id="exportJsonBtn" type="button" class="btn" data-i18n="exportAll">Export all (JSON)</button>
+          <button id="importBtn" type="button" class="btn" data-i18n="import">Import JSON / GPX</button>
+          <button id="exportGpxBtn" type="button" class="btn" data-i18n="exportGpx">Current route as GPX</button>
         </div>
         <input id="importFile" type="file" accept=".json,.gpx,application/json,application/gpx+xml" hidden>
-        <p class="hint">Routes are stored only in this browser. Export them now and then to keep a backup.</p>
+        <p class="hint" data-i18n="backupHint">Routes are stored only in this browser. Export them now and then to keep a backup.</p>
       </section>
 
-      <footer class="credits">
+      <!-- Language: detected from the browser, can be changed here -->
+      <section class="card">
+        <label class="field inline">
+          <span data-i18n="language">Language</span>
+          <select id="langSelect"></select>
+        </label>
+      </section>
+
+      <!-- Filled in by app.js so the links can sit inside translated text -->
+      <footer class="credits" id="credits">
         Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
         Snapping by <a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>.
       </footer>
@@ -119,6 +128,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

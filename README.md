@@ -19,6 +19,7 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
 - **Locate me** button using your browser's geolocation.
 - The route you're drawing is kept automatically, so a reload doesn't lose it.
 - Mobile-first: full-screen map with a bottom sheet (swipe or tap to open), and a floating panel on desktop. Supports dark mode.
+- **5 languages**: English, Italiano, Deutsch, Français, Español. The language is detected from your browser (English if none match) and can be changed from the **Language** menu at the bottom of the panel. Dates and decimal separators follow the chosen language.
 
 ## Tech
 
@@ -29,9 +30,14 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
 
 ```
 index.html   page structure
-style.css    styles (mobile-first)
+style.css    styles (mobile-first; colors are CSS variables at the top)
+i18n.js      translations and language detection
 app.js       all app logic (commented, organized in sections)
 ```
+
+### Adding a language
+
+Open `i18n.js`, copy the `en` block, translate the values, and add the language code and name to `LANGUAGE_NAMES`.
 
 ## Run locally
 

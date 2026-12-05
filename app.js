@@ -34,12 +34,13 @@
   const ROUTE_TIMEOUT_MS = 10000;
   const HISTORY_LIMIT = 100;
   const DEFAULT_VIEW = { lat: 46, lng: 11, zoom: 5 };
-  const COLORS = { route: '#f2542d', casing: '#ffffff' };
+  const COLORS = { route: '#6d5dfc', casing: '#ffffff' };
 
   // ---------------------------------------------------------------------------
   // Small helpers
   // ---------------------------------------------------------------------------
   const $ = (id) => document.getElementById(id);
+  const t = (key, params) => window.I18N.t(key, params); // translate (see i18n.js)
 
   function readJSON(key, fallback) {
     try {
@@ -55,7 +56,7 @@
       localStorage.setItem(key, JSON.stringify(value));
       return true;
     } catch (e) {
-      toast('Could not save: browser storage is full or disabled.');
+      toast(t('storageFull'));
       return false;
     }
   }
@@ -89,7 +90,8 @@
     return d;
   }
 
-  const formatKm = (m) => (m / 1000).toFixed(2);
+  /** Metres -> "12.34" (or "12,34" etc., following the current language). */
+  const formatKm = (m) => (m / 1000).toLocaleString(I18N.lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   function formatDuration(totalSec) {
     const s = Math.round(totalSec);
@@ -111,7 +113,7 @@
   }
 
   function formatDate(ts) {
-    return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    return new Date(ts).toLocaleDateString(I18N.lang, { day: 'numeric', month: 'short', year: 'numeric' });
   }
 
   function downloadFile(filename, text, mime) {
@@ -147,7 +149,7 @@
   // State
   // ---------------------------------------------------------------------------
   const settings = Object.assign(
-    { snap: false, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new' },
+    { snap: false, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new', lang: null },
     readJSON(STORAGE.settings, {})
   );
   const saveSettings = () => writeJSON(STORAGE.settings, settings);
@@ -200,11 +202,14 @@
   // ---------------------------------------------------------------------------
   // Map setup
   // ---------------------------------------------------------------------------
+  // Language: the user's choice, otherwise the browser's language.
+  I18N.setLanguage(settings.lang);
+
   const startView = settings.view || DEFAULT_VIEW;
   const map = L.map('map', { zoomControl: false, doubleClickZoom: false })
     .setView([startView.lat, startView.lng], startView.zoom);
 
-  L.control.zoom({ position: 'topright' }).addTo(map);
+  const zoomControl = L.control.zoom({ position: 'topright', zoomInTitle: t('zoomIn'), zoomOutTitle: t('zoomOut') }).addTo(map);
 
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -225,20 +230,21 @@
     options: { position: 'topright' },
     onAdd() {
       const bar = L.DomUtil.create('div', 'leaflet-bar');
-      const make = (title, svg, onClick) => {
+      const make = (titleKey, svg, onClick) => {
         const a = L.DomUtil.create('a', 'map-btn', bar);
         a.href = '#';
-        a.title = title;
+        a.dataset.i18nTitle = titleKey; // translated by I18N.translatePage
+        a.title = t(titleKey);
         a.setAttribute('role', 'button');
-        a.setAttribute('aria-label', title);
+        a.setAttribute('aria-label', a.title);
         a.innerHTML = svg;
         L.DomEvent.on(a, 'click', (e) => { L.DomEvent.preventDefault(e); onClick(a); });
         return a;
       };
-      make('Locate me',
+      make('locateMe',
         '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
         locateMe);
-      make('Zoom to route',
+      make('zoomToRoute',
         '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
         () => fitRoute(true));
       L.DomEvent.disableClickPropagation(bar);
@@ -344,15 +350,15 @@
   /** Adds the start point again at the end so the route returns home. */
   function closeLoop() {
     const wps = state.waypoints;
-    if (wps.length < 2) return toast('Add at least two points first.');
-    if (wps[0].equals(wps[wps.length - 1])) return toast('The route is already a loop.');
+    if (wps.length < 2) return toast(t('needTwoPoints'));
+    if (wps[0].equals(wps[wps.length - 1])) return toast(t('alreadyLoop'));
     addWaypoint(L.latLng(wps[0].lat, wps[0].lng));
   }
 
   /** Runs the route back to the start along the same way. */
   function outAndBack() {
     const n = state.waypoints.length;
-    if (n < 2) return toast('Add at least two points first.');
+    if (n < 2) return toast(t('needTwoPoints'));
     pushHistory();
     for (let i = n - 2; i >= 0; i--) {
       const src = state.segments[i];
@@ -461,7 +467,7 @@
           const now = Date.now();
           if (now - lastRoutingWarning > 15000) {
             lastRoutingWarning = now;
-            toast('Snapping unavailable right now: using straight lines.', 3500);
+            toast(t('snapUnavailable'), 3500);
           }
           return;
         }
@@ -564,7 +570,7 @@
         keyboard: false,
         bubblingMouseEvents: false,
         zIndexOffset: i === 0 ? 1000 : (i === n - 1 ? 500 : 0),
-        title: i === 0 ? 'Start' : (i === n - 1 ? 'Finish' : `Point ${i + 1}`),
+        title: i === 0 ? t('start') : (i === n - 1 ? t('finish') : t('point', { n: i + 1 })),
       });
       attachDrag(marker, i);
       marker.on('click', () => {
@@ -572,7 +578,7 @@
         const btn = document.createElement('button');
         btn.className = 'popup-btn';
         btn.type = 'button';
-        btn.textContent = 'Remove point';
+        btn.textContent = t('removePoint');
         btn.addEventListener('click', () => removeWaypoint(i));
         box.appendChild(btn);
         L.popup({ offset: [0, -8], closeButton: false }).setLatLng(ll).setContent(box).openOn(map);
@@ -666,13 +672,13 @@
     const current = state.currentId && loadRoutes().find((r) => r.id === state.currentId);
     if (current) {
       $('editingInfo').hidden = false;
-      $('editingInfo').textContent = `Editing “${current.name}”` + (state.dirty ? ' · unsaved changes' : ' · saved');
-      $('saveBtn').textContent = 'Update';
+      $('editingInfo').textContent = t('editing', { name: current.name }) + ' · ' + (state.dirty ? t('unsavedChanges') : t('saved'));
+      $('saveBtn').textContent = t('update');
       $('saveAsNewBtn').hidden = false;
     } else {
       if (state.currentId) state.currentId = null; // route was deleted
       $('editingInfo').hidden = true;
-      $('saveBtn').textContent = 'Save';
+      $('saveBtn').textContent = t('save');
       $('saveAsNewBtn').hidden = true;
     }
   }
@@ -689,7 +695,7 @@
 
   function fitRoute(animate) {
     const path = fullPath();
-    if (!path.length) return toast('Draw a route first.');
+    if (!path.length) return toast(t('drawFirst'));
     if (isMobile()) setPanelOpen(false);
     if (path.length === 1) return map.setView(path[0], Math.max(map.getZoom(), 15), { animate });
     // On desktop, keep the route clear of the floating panel on the left.
@@ -743,13 +749,13 @@
   }
 
   function defaultName() {
-    return 'Run ' + new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    return t('defaultName', { date: formatDate(Date.now()) });
   }
 
   async function saveRoute(asNew) {
-    if (state.waypoints.length < 2) return toast('Add at least two points to save a route.');
+    if (state.waypoints.length < 2) return toast(t('needTwoToSave'));
     if (pendingCount > 0) {
-      toast('Finishing snapping…');
+      toast(t('finishingSnap'));
       await routingIdle();
     }
     const routes = loadRoutes();
@@ -771,12 +777,12 @@
     state.dirty = false;
     render();
     renderList();
-    toast(existing ? `Updated “${name}”` : `Saved “${name}”`);
+    toast(existing ? t('updatedRoute', { name }) : t('savedRoute', { name }));
   }
 
   function confirmDiscard() {
     return !state.dirty || state.waypoints.length === 0 ||
-      confirm('Discard unsaved changes to the current route?');
+      confirm(t('discardConfirm'));
   }
 
   function loadRoute(id) {
@@ -784,7 +790,7 @@
     if (!route || !confirmDiscard()) return;
     pushHistory();
     map.closePopup();
-    if (!applyRoute(route)) return toast('This route looks damaged and could not be loaded.');
+    if (!applyRoute(route)) return toast(t('damagedRoute'));
     state.currentId = route.id;
     state.dirty = false;
     $('nameInput').value = route.name;
@@ -797,7 +803,7 @@
     const routes = loadRoutes();
     const route = routes.find((r) => r.id === id);
     if (!route) return;
-    const name = prompt('New name for this route:', route.name);
+    const name = prompt(t('renamePrompt'), route.name);
     if (name === null || !name.trim()) return;
     route.name = name.trim().slice(0, 80);
     route.updatedAt = Date.now();
@@ -811,7 +817,7 @@
   function deleteRoute(id) {
     const routes = loadRoutes();
     const route = routes.find((r) => r.id === id);
-    if (!route || !confirm(`Delete “${route.name}”? This cannot be undone.`)) return;
+    if (!route || !confirm(t('deleteConfirm', { name: route.name }))) return;
     storeRoutes(routes.filter((r) => r.id !== id));
     if (state.currentId === id) {
       // Keep the drawing on the map, but it is now an unsaved route.
@@ -820,7 +826,7 @@
     }
     render();
     renderList();
-    toast(`Deleted “${route.name}”`);
+    toast(t('deletedRoute', { name: route.name }));
   }
 
   // Icons used in the list (inline SVG keeps the app dependency-free).
@@ -846,7 +852,7 @@
 
     $('routeCount').textContent = routes.length ? `(${routes.length})` : '';
     $('emptyList').hidden = shown.length > 0;
-    $('emptyList').textContent = routes.length ? 'No routes match your search.' : 'No saved routes yet.';
+    $('emptyList').textContent = routes.length ? t('noMatch') : t('noRoutes');
 
     const list = $('routeList');
     list.replaceChildren();
@@ -857,7 +863,7 @@
       const main = document.createElement('button');
       main.type = 'button';
       main.className = 'route-main';
-      main.title = 'Load this route';
+      main.title = t('loadRoute');
       const name = document.createElement('span');
       name.className = 'route-name';
       name.textContent = r.name;
@@ -868,7 +874,8 @@
       main.addEventListener('click', () => loadRoute(r.id));
       li.appendChild(main);
 
-      const action = (cls, title, icon, fn) => {
+      const action = (cls, titleKey, icon, fn) => {
+        const title = t(titleKey);
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'mini-btn ' + cls;
@@ -878,9 +885,9 @@
         b.addEventListener('click', fn);
         li.appendChild(b);
       };
-      action('', 'Rename', ICONS.edit, () => renameRoute(r.id));
-      action('', 'Download GPX', ICONS.gpx, () => exportGpx(r.name, routePath(r)));
-      action('del', 'Delete', ICONS.del, () => deleteRoute(r.id));
+      action('', 'rename', ICONS.edit, () => renameRoute(r.id));
+      action('', 'downloadGpx', ICONS.gpx, () => exportGpx(r.name, routePath(r)));
+      action('del', 'delete', ICONS.del, () => deleteRoute(r.id));
       list.appendChild(li);
     });
   }
@@ -897,14 +904,14 @@
   // ---------------------------------------------------------------------------
   function exportJson() {
     const routes = loadRoutes();
-    if (!routes.length) return toast('No saved routes to export yet.');
+    if (!routes.length) return toast(t('nothingToExport'));
     const payload = { app: 'Percorso.run', version: 1, exportedAt: new Date().toISOString(), routes };
     const date = new Date().toISOString().slice(0, 10);
     downloadFile(`percorso-routes-${date}.json`, JSON.stringify(payload, null, 1), 'application/json');
   }
 
   function exportGpx(name, path) {
-    if (!path || path.length < 2) return toast('Draw a route with at least two points first.');
+    if (!path || path.length < 2) return toast(t('needTwoGpx'));
     const pts = path.map((p) => `      <trkpt lat="${p[0]}" lon="${p[1]}"></trkpt>`).join('\n');
     const gpx = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Percorso.run" xmlns="http://www.topografix.com/GPX/1/1">
@@ -929,9 +936,9 @@ ${pts}
   /** Merges routes from a JSON backup into the saved list. */
   function importJson(text) {
     let data;
-    try { data = JSON.parse(text); } catch (e) { return toast('That file is not valid JSON.'); }
+    try { data = JSON.parse(text); } catch (e) { return toast(t('invalidJson')); }
     const incoming = Array.isArray(data) ? data : (data && data.routes);
-    if (!Array.isArray(incoming)) return toast('No routes found in that file.');
+    if (!Array.isArray(incoming)) return toast(t('noRoutesInFile'));
 
     const routes = loadRoutes();
     const ids = new Set(routes.map((r) => r.id));
@@ -941,7 +948,7 @@ ${pts}
       if (!r || !Array.isArray(r.waypoints) || r.waypoints.length < 2 || !r.waypoints.every(isPair)) { skipped++; return; }
       const route = {
         id: r.id && typeof r.id === 'string' ? r.id : uid(),
-        name: String(r.name || 'Imported route').slice(0, 80),
+        name: String(r.name || t('importedName')).slice(0, 80),
         createdAt: isNum(r.createdAt) ? r.createdAt : Date.now(),
         updatedAt: isNum(r.updatedAt) ? r.updatedAt : Date.now(),
         waypoints: r.waypoints,
@@ -959,19 +966,21 @@ ${pts}
     });
     if (added && !storeRoutes(routes)) return;
     renderList();
-    toast(`Imported ${added} route${added === 1 ? '' : 's'}` + (skipped ? ` (${skipped} skipped)` : '') + '.');
+    let msg = added === 1 ? t('importedOne') : t('importedMany', { n: added });
+    if (skipped) msg += ' (' + t('skipped', { n: skipped }) + ')';
+    toast(msg);
   }
 
   /** Opens a GPX track in the editor as a new, unsaved route. */
   function importGpx(text, fileName) {
     const doc = new DOMParser().parseFromString(text, 'application/xml');
-    if (doc.querySelector('parsererror')) return toast('That GPX file could not be read.');
+    if (doc.querySelector('parsererror')) return toast(t('badGpx'));
     let nodes = doc.getElementsByTagName('trkpt');
     if (!nodes.length) nodes = doc.getElementsByTagName('rtept');
     const pts = Array.from(nodes)
       .map((n) => [parseFloat(n.getAttribute('lat')), parseFloat(n.getAttribute('lon'))])
       .filter(isPair);
-    if (pts.length < 2) return toast('No track found in that GPX file.');
+    if (pts.length < 2) return toast(t('noTrack'));
     if (!confirmDiscard()) return;
 
     // Keep the full track as geometry, with an editable point about every km.
@@ -998,7 +1007,7 @@ ${pts}
     render();
     renderList();
     fitRoute(true);
-    toast('GPX loaded. Press Save to keep it.');
+    toast(t('gpxLoaded'));
   }
 
   function importFile(file) {
@@ -1008,7 +1017,7 @@ ${pts}
       if (/\.gpx$/i.test(file.name) || /^\s*<\?xml|<gpx[\s>]/.test(text.slice(0, 500))) importGpx(text, file.name);
       else importJson(text);
     };
-    reader.onerror = () => toast('Could not read that file.');
+    reader.onerror = () => toast(t('readError'));
     reader.readAsText(file);
   }
 
@@ -1016,7 +1025,7 @@ ${pts}
   // Geolocation
   // ---------------------------------------------------------------------------
   function locateMe(btn) {
-    if (!navigator.geolocation) return toast('Location is not available in this browser.');
+    if (!navigator.geolocation) return toast(t('noGeo'));
     btn.classList.add('active');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -1032,7 +1041,7 @@ ${pts}
       },
       (err) => {
         btn.classList.remove('active');
-        toast(err.code === 1 ? 'Location permission denied.' : 'Could not find your location.');
+        toast(err.code === 1 ? t('geoDenied') : t('geoFailed'));
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
     );
@@ -1062,6 +1071,67 @@ ${pts}
       if (dy < -30) setPanelOpen(true);
       else if (dy > 30) setPanelOpen(false);
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Language
+  // ---------------------------------------------------------------------------
+  /** Credits line: translated text with the OSM and OSRM links inside it. */
+  function renderCredits() {
+    const el = $('credits');
+    el.replaceChildren();
+    const links = {
+      osm: ['OpenStreetMap', 'https://www.openstreetmap.org/copyright'],
+      osrm: ['OSRM', 'https://project-osrm.org/'],
+    };
+    [t('creditsMap'), ' ', t('creditsRouting')].forEach((text) => {
+      text.split(/(\{\w+\})/).forEach((part) => {
+        const key = part.replace(/[{}]/g, '');
+        if (part.startsWith('{') && links[key]) {
+          const a = document.createElement('a');
+          a.textContent = links[key][0];
+          a.href = links[key][1];
+          a.target = '_blank';
+          a.rel = 'noopener';
+          el.appendChild(a);
+        } else {
+          el.appendChild(document.createTextNode(part));
+        }
+      });
+    });
+  }
+
+  /** Switches language (null = follow the browser) and refreshes all text. */
+  function applyLanguage(code) {
+    settings.lang = code || null;
+    saveSettings();
+    I18N.setLanguage(settings.lang);
+    const zc = zoomControl.getContainer();
+    [['.leaflet-control-zoom-in', 'zoomIn'], ['.leaflet-control-zoom-out', 'zoomOut']].forEach(([sel, key]) => {
+      const a = zc.querySelector(sel);
+      a.title = t(key);
+      a.setAttribute('aria-label', t(key));
+    });
+    renderCredits();
+    render();
+    renderList();
+  }
+
+  function initLanguagePicker() {
+    const select = $('langSelect');
+    const auto = document.createElement('option');
+    auto.value = '';
+    auto.textContent = 'Auto (' + I18N.names[I18N.detectLanguage()] + ')';
+    select.appendChild(auto);
+    Object.keys(I18N.names).forEach((code) => {
+      const o = document.createElement('option');
+      o.value = code;
+      o.textContent = I18N.names[code];
+      select.appendChild(o);
+    });
+    select.value = settings.lang || '';
+    select.addEventListener('change', (e) => applyLanguage(e.target.value));
+    renderCredits();
   }
 
   // ---------------------------------------------------------------------------
@@ -1124,6 +1194,7 @@ ${pts}
     });
 
     enableSwipe();
+    initLanguagePicker();
 
     // Restore the route that was being drawn last time.
     const draft = readJSON(STORAGE.draft, null);
