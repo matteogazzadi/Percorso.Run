@@ -121,8 +121,13 @@
     return d;
   }
 
-  /** Metres -> "12.34" (or "12,34" etc., following the current language). */
-  const formatKm = (m) => (m / 1000).toLocaleString(I18N.lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // Distance units: kilometres or miles (chosen in the menu).
+  const MILE = 1609.344;
+  const unitLength = () => (settings.units === 'mi' ? MILE : 1000);
+  const unitLabel = () => (settings.units === 'mi' ? 'mi' : 'km');
+
+  /** Metres -> "12.34" in the chosen unit, with the language's decimal separator. */
+  const formatDist = (m) => (m / unitLength()).toLocaleString(I18N.lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   function formatDuration(totalSec) {
     const s = Math.round(totalSec);
@@ -181,13 +186,20 @@
   // ---------------------------------------------------------------------------
   const storedSettings = readJSON(STORAGE.settings, {}) || {};
   const settings = Object.assign(
-    { snap: true, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new', lang: null, baseLayer: 'trails' },
+    {
+      snap: true, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new', lang: null,
+      baseLayer: 'trails', units: null, theme: 'auto', autoLocate: true,
+    },
     storedSettings,
     { v: 2 }
   );
   // Settings saved by the first version: turn on snapping and the trails map once.
   if (!storedSettings.v || storedSettings.v < 2) {
     Object.assign(settings, { snap: true, baseLayer: 'trails' });
+  }
+  // First visit: miles for US/UK/Liberia/Myanmar browsers, km everywhere else.
+  if (settings.units !== 'km' && settings.units !== 'mi') {
+    settings.units = /^(en-(us|gb|lr)|my)\b/i.test(navigator.language || '') ? 'mi' : 'km';
   }
   const saveSettings = () => writeJSON(STORAGE.settings, settings);
 
@@ -248,24 +260,22 @@
 
   const zoomControl = L.control.zoom({ position: 'topright', zoomInTitle: t('zoomIn'), zoomOutTitle: t('zoomOut') }).addTo(map);
 
-  // Base maps + a switcher (top right). The choice is remembered.
+  // Base maps (chosen in the menu, remembered).
   const baseLayers = {};
   Object.keys(BASE_LAYERS).forEach((key) => {
     const def = BASE_LAYERS[key];
     baseLayers[key] = L.tileLayer(def.url, def.options);
   });
-  (baseLayers[settings.baseLayer] || baseLayers.trails).addTo(map);
-  let layersControl = null;
-  function buildLayersControl() {
-    if (layersControl) layersControl.remove();
-    const named = {};
-    Object.keys(BASE_LAYERS).forEach((key) => { named[t(BASE_LAYERS[key].nameKey)] = baseLayers[key]; });
-    layersControl = L.control.layers(named, null, { position: 'topright' }).addTo(map);
-  }
-  map.on('baselayerchange', (e) => {
-    settings.baseLayer = Object.keys(baseLayers).find((k) => baseLayers[k] === e.layer) || 'trails';
+  if (!baseLayers[settings.baseLayer]) settings.baseLayer = 'trails';
+  baseLayers[settings.baseLayer].addTo(map);
+
+  function setBaseLayer(key) {
+    if (!baseLayers[key] || key === settings.baseLayer) return;
+    map.removeLayer(baseLayers[settings.baseLayer]);
+    baseLayers[key].addTo(map);
+    settings.baseLayer = key;
     saveSettings();
-  });
+  }
 
   // A white "casing" under the coloured line makes the route readable on any
   // background. The casing is wide, so it is also the tap target for inserting points.
@@ -304,7 +314,6 @@
     },
   });
   new MapButtons().addTo(map);
-  buildLayersControl();
 
   // Remember the last map position between visits.
   map.on('moveend', () => {
@@ -716,9 +725,11 @@
     if (!settings.kmMarkers) return;
     const path = fullPath();
     const total = totalDistance();
-    if (total < 1000) return;
-    // Fewer labels on very long routes.
-    const step = total > 200000 ? 10000 : total > 60000 ? 5000 : 1000;
+    const unit = unitLength();
+    if (total < unit) return;
+    // One label per km (or mile); fewer labels on very long routes.
+    const units = total / unit;
+    const step = (units > 200 ? 10 : units > 60 ? 5 : 1) * unit;
     let next = step;
     let walked = 0;
     for (let k = 1; k < path.length && next < total; k++) {
@@ -728,7 +739,7 @@
       while (d > 0 && walked + d >= next && next < total) {
         const t = (next - walked) / d;
         const pos = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-        const label = String(next / 1000);
+        const label = String(Math.round(next / unit));
         const w = 14 + label.length * 7;
         kmLayer.addLayer(L.marker(pos, {
           icon: L.divIcon({ className: 'km-marker', html: label, iconSize: [w, 20] }),
@@ -744,10 +755,12 @@
 
   function renderStats() {
     const meters = totalDistance();
-    $('distance').textContent = formatKm(meters);
+    $('distance').textContent = formatDist(meters);
+    $('distUnit').textContent = unitLabel();
+    $('paceUnit').textContent = `(min/${unitLabel()})`;
     const pace = parsePace(settings.pace);
     $('paceInput').setAttribute('aria-invalid', settings.pace && pace === null ? 'true' : 'false');
-    $('duration').textContent = pace && meters > 0 ? formatDuration((meters / 1000) * pace) : '–';
+    $('duration').textContent = pace && meters > 0 ? formatDuration((meters / unitLength()) * pace) : '–';
   }
 
   function renderControls() {
@@ -757,6 +770,8 @@
     $('loopBtn').disabled = n < 2;
     $('outBackBtn').disabled = n < 2;
     $('exportGpxBtn').disabled = n < 2;
+    $('shareRouteBtn').disabled = n < 2;
+    $('shareBtn').disabled = n < 2;
     $('hint').hidden = n >= 3;
 
     const current = state.currentId && loadRoutes().find((r) => r.id === state.currentId);
@@ -944,6 +959,9 @@
       .sort(sorters[settings.sort] || sorters.new);
 
     $('routeCount').textContent = routes.length ? `(${routes.length})` : '';
+    const total = routes.reduce((sum, r) => sum + (r.distance || 0), 0);
+    $('routeTotals').hidden = routes.length < 2;
+    $('routeTotals').textContent = t('totalDistance', { dist: `${formatDist(total)} ${unitLabel()}` });
     $('emptyList').hidden = shown.length > 0;
     $('emptyList').textContent = routes.length ? t('noMatch') : t('noRoutes');
 
@@ -962,9 +980,9 @@
       name.textContent = r.name;
       const meta = document.createElement('span');
       meta.className = 'route-meta';
-      meta.textContent = `${formatKm(r.distance || 0)} km · ${formatDate(r.createdAt)}`;
+      meta.textContent = `${formatDist(r.distance || 0)} ${unitLabel()} · ${formatDate(r.createdAt)}`;
       main.append(name, meta);
-      main.addEventListener('click', () => loadRoute(r.id));
+      main.addEventListener('click', () => { closeDrawer(); loadRoute(r.id); });
       li.appendChild(main);
 
       const action = (cls, titleKey, icon, fn) => {
@@ -1210,7 +1228,7 @@ ${pts}
       a.title = t(key);
       a.setAttribute('aria-label', t(key));
     });
-    buildLayersControl();
+    renderMapStyles();
     renderCredits();
     render();
     renderList();
@@ -1234,12 +1252,239 @@ ${pts}
   }
 
   // ---------------------------------------------------------------------------
+  // Menu (drawer) and settings
+  // ---------------------------------------------------------------------------
+  function openDrawer() {
+    const drawer = $('drawer');
+    drawer.inert = false;
+    drawer.setAttribute('aria-hidden', 'false');
+    drawer.classList.add('open');
+    $('scrim').hidden = false;
+    requestAnimationFrame(() => $('scrim').classList.add('show'));
+    $('menuBtn').setAttribute('aria-expanded', 'true');
+    renderList();
+    $('drawerClose').focus();
+  }
+
+  function closeDrawer() {
+    const drawer = $('drawer');
+    if (!drawer.classList.contains('open')) return;
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.inert = true;
+    $('scrim').classList.remove('show');
+    setTimeout(() => { $('scrim').hidden = true; }, 200);
+    $('menuBtn').setAttribute('aria-expanded', 'false');
+    $('menuBtn').focus();
+  }
+
+  // Swipe left on the open drawer to close it.
+  function enableDrawerSwipe() {
+    const drawer = $('drawer');
+    let x0 = null;
+    let y0 = null;
+    drawer.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    drawer.addEventListener('touchend', (e) => {
+      if (x0 === null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      const dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (dx < -60 && Math.abs(dx) > Math.abs(dy)) closeDrawer();
+    });
+  }
+
+  /** Map style choices in the menu (radio list). */
+  function renderMapStyles() {
+    const list = $('mapStyleList');
+    list.replaceChildren();
+    Object.keys(BASE_LAYERS).forEach((key) => {
+      const label = document.createElement('label');
+      label.className = 'choice';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'mapStyle';
+      input.value = key;
+      input.checked = settings.baseLayer === key;
+      input.addEventListener('change', () => setBaseLayer(key));
+      const text = document.createElement('span');
+      text.textContent = t(BASE_LAYERS[key].nameKey);
+      const small = document.createElement('small');
+      small.textContent = t(BASE_LAYERS[key].nameKey + 'Desc');
+      text.appendChild(small);
+      label.append(input, text);
+      list.appendChild(label);
+    });
+  }
+
+  function applyTheme() {
+    const root = document.documentElement;
+    if (settings.theme === 'light' || settings.theme === 'dark') root.dataset.theme = settings.theme;
+    else delete root.dataset.theme;
+  }
+
+  /** Radio groups (units, theme) bound to a setting. */
+  function bindRadios(name, key, onChange) {
+    document.querySelectorAll(`input[name="${name}"]`).forEach((input) => {
+      input.checked = input.value === settings[key];
+      input.addEventListener('change', () => {
+        settings[key] = input.value;
+        saveSettings();
+        onChange();
+      });
+    });
+  }
+
+  function newRoute() {
+    closeDrawer();
+    clearRoute();
+    if (isMobile()) setPanelOpen(false);
+  }
+
+  /** Deletes every route and setting stored by the app, after confirmation. */
+  function wipeAllData() {
+    if (!confirm(t('wipeConfirm'))) return;
+    Object.values(STORAGE).forEach((key) => localStorage.removeItem(key));
+    location.reload();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Share a route as a link
+  //   #r=<waypoints as an encoded polyline>&n=<name>&s=1 (s: snap to paths)
+  // The receiver rebuilds the route from the waypoints (and re-snaps it).
+  // ---------------------------------------------------------------------------
+  /** Google "encoded polyline" format, 5 decimals (~1 m): compact for URLs. */
+  function encodePolyline(points) {
+    let out = '';
+    let prevLat = 0;
+    let prevLng = 0;
+    const enc = (v) => {
+      let n = v < 0 ? ~(v << 1) : v << 1;
+      let str = '';
+      while (n >= 0x20) {
+        str += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+        n >>= 5;
+      }
+      return str + String.fromCharCode(n + 63);
+    };
+    points.forEach(([lat, lng]) => {
+      const la = Math.round(lat * 1e5);
+      const ln = Math.round(lng * 1e5);
+      out += enc(la - prevLat) + enc(ln - prevLng);
+      prevLat = la;
+      prevLng = ln;
+    });
+    return out;
+  }
+
+  function decodePolyline(str) {
+    const points = [];
+    let i = 0;
+    let lat = 0;
+    let lng = 0;
+    const next = () => {
+      let result = 0;
+      let shift = 0;
+      let b;
+      do {
+        if (i >= str.length) throw new Error('Bad polyline');
+        b = str.charCodeAt(i++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      return result & 1 ? ~(result >> 1) : result >> 1;
+    };
+    while (i < str.length) {
+      lat += next();
+      lng += next();
+      points.push([lat / 1e5, lng / 1e5]);
+    }
+    return points;
+  }
+
+  function shareLink() {
+    const params = new URLSearchParams();
+    params.set('r', encodePolyline(state.waypoints.map((p) => [p.lat, p.lng])));
+    const name = $('nameInput').value.trim();
+    if (name) params.set('n', name);
+    if (state.segments.some((seg) => seg.snapped)) params.set('s', '1');
+    return location.origin + location.pathname + '#' + params.toString();
+  }
+
+  async function shareRoute() {
+    if (state.waypoints.length < 2) return toast(t('needTwoPoints'));
+    const url = shareLink();
+    const name = $('nameInput').value.trim() || 'Percorso.run';
+    const text = `${name}: ${formatDist(totalDistance())} ${unitLabel()}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: name, text, url });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return; // user closed the share sheet
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(t('linkCopied'));
+    } catch (e) {
+      prompt(t('copyLink'), url);
+    }
+  }
+
+  /** Opens a route received as a link (if the page URL carries one). */
+  function openSharedRoute() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const encoded = params.get('r');
+    if (!encoded) return false;
+    window.history.replaceState(null, '', location.pathname + location.search); // clean the address bar
+    let points;
+    try {
+      points = decodePolyline(encoded).filter(isPair);
+    } catch (e) {
+      points = [];
+    }
+    if (points.length < 2) { toast(t('badLink')); return false; }
+    if (!confirmDiscard()) return false;
+    pushHistory();
+    applyRoute({ waypoints: points });
+    state.currentId = null;
+    state.dirty = true;
+    $('nameInput').value = (params.get('n') || '').slice(0, 80);
+    if (params.get('s') === '1') state.segments.forEach((seg) => requestRoute(seg));
+    render();
+    fitRoute(false);
+    toast(t('sharedLoaded'), 3500);
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
   // Wire up the UI
   // ---------------------------------------------------------------------------
   function init() {
     // Restore toggles & inputs.
     $('snapToggle').checked = settings.snap;
     $('kmToggle').checked = settings.kmMarkers;
+    $('autoLocateToggle').checked = settings.autoLocate;
+    applyTheme();
+    renderMapStyles();
+    bindRadios('units', 'units', () => { render(); renderList(); });
+    bindRadios('theme', 'theme', applyTheme);
+    // Follow system light/dark changes while on "Auto".
+    if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+    $('autoLocateToggle').addEventListener('change', (e) => {
+      settings.autoLocate = e.target.checked;
+      saveSettings();
+    });
+
+    // Menu
+    $('menuBtn').addEventListener('click', openDrawer);
+    $('drawerClose').addEventListener('click', closeDrawer);
+    $('scrim').addEventListener('click', closeDrawer);
+    $('newRouteBtn').addEventListener('click', newRoute);
+    $('wipeBtn').addEventListener('click', wipeAllData);
+    $('shareBtn').addEventListener('click', shareRoute);
+    $('shareRouteBtn').addEventListener('click', shareRoute);
+    enableDrawerSwipe();
     $('paceInput').value = settings.pace;
     $('sortSelect').value = settings.sort;
     // Start with the sheet closed on phones so the map is visible.
@@ -1283,8 +1528,9 @@ ${pts}
       e.target.value = ''; // allow importing the same file again
     });
 
-    // Ctrl/Cmd+Z = undo (when not typing in a field).
+    // Esc closes the menu; Ctrl/Cmd+Z = undo (when not typing in a field).
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeDrawer();
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing) {
         e.preventDefault();
@@ -1303,11 +1549,14 @@ ${pts}
       $('nameInput').value = draft.name || '';
       if (!settings.view && state.waypoints.length) fitRoute(false);
     }
-    // No route in progress: start centred on the user (1 km around them).
-    if (!state.waypoints.length) locateMe(true);
-
     render();
     renderList();
+
+    // A shared link wins; otherwise, with no route in progress, start centred on
+    // the user (1 km around them) if that setting is on.
+    const fromLink = openSharedRoute();
+    if (!fromLink && !state.waypoints.length && settings.autoLocate) locateMe(true);
+    window.addEventListener('hashchange', openSharedRoute);
   }
 
   init();

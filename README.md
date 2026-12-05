@@ -11,16 +11,27 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
   - Undo (also <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd>) and Clear.
   - **Close loop** (return to the start) and **Out & back** (run back the same way).
 - **Snap to roads & paths** (on by default): the route follows the real curves of streets, footpaths, trails and cycleways, and tapped points jump onto the nearest path (up to 150 m away). It uses the free public [OSRM](https://project-osrm.org/) servers by [FOSSGIS](https://routing.openstreetmap.de/): the walking profile first, the cycling profile as a fallback. If routing is unavailable, the route falls back to straight lines.
-- **Map styles** (layers button, top right): **Trails & cycleways** ([CyclOSM](https://www.cyclosm.org), default: highlights footpaths, trails and cycle lanes), **Standard** (OpenStreetMap) and **Topographic** ([OpenTopoMap](https://opentopomap.org), contour lines). The choice is remembered.
-- **Live distance** in km (2 decimals), computed with the haversine formula.
-- **Estimated time** from your pace (min/km, e.g. `5:30`).
-- **Start and finish markers**, plus optional **km markers** along the route.
-- **Saved routes**: save with a name, then list (name, distance, date), search, sort, load (the map zooms to fit), rename, update, or delete.
-- **Backup**: export all routes as JSON, import JSON backups, export any route as **GPX**, and import a **GPX** track.
+- **Live distance** (2 decimals, haversine formula) and **estimated time** from your pace.
+- **Start and finish markers**, plus optional distance markers every km (or mile).
+- **Share a route as a link** (share button in the top bar, or "Share link"): uses the phone's share sheet, or copies the link. Opening the link shows the same route, ready to save.
 - **Locate me**: on start (when no route is in progress) and with the button, the map centres on your position showing about 1 km around you.
 - The route you're drawing is kept automatically, so a reload doesn't lose it.
-- Mobile-first: full-screen map with a bottom sheet (swipe or tap to open), and a floating panel on desktop. Supports dark mode.
-- **5 languages**: English, Italiano, Deutsch, Français, Español. The language is detected from your browser (English if none match) and can be changed from the **Language** menu at the bottom of the panel. Dates and decimal separators follow the chosen language.
+
+### Menu (☰ in the top bar)
+
+- **New route**.
+- **My routes**: list with name, distance and date, plus total distance. Search, sort, load (the map zooms to fit), rename, download GPX, delete.
+- **Settings**:
+  - **Units**: km or miles (miles by default for US/UK browsers).
+  - **Pace** (min/km or min/mi).
+  - Distance markers on/off, and start on my location on/off.
+  - **Map style**: **Trails & cycleways** ([CyclOSM](https://www.cyclosm.org), default: highlights footpaths, trails and cycle lanes), **Standard** (OpenStreetMap) or **Topographic** ([OpenTopoMap](https://opentopomap.org), contour lines for trail running).
+  - **Theme**: auto (follows the system), light or dark.
+  - **Language**: English, Italiano, Deutsch, Français, Español. Detected from the browser (English if none match). Dates and decimal separators follow the language.
+- **Backup**: export all routes as JSON, import JSON backups or a **GPX** track.
+- **Delete all data**.
+
+Layout is mobile-first: top bar with logo and menu, full-screen map, the route panel as a bottom sheet (swipe or tap to open) on phones, and a floating card on desktop.
 
 ## Tech
 
