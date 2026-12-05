@@ -13,7 +13,7 @@
        }
    Everything the user creates is kept in localStorage (see STORAGE keys).
    ========================================================================== */
-(function () {
+function main() {
   'use strict';
 
   // ---------------------------------------------------------------------------
@@ -258,8 +258,7 @@
   // ---------------------------------------------------------------------------
   // Map setup
   // ---------------------------------------------------------------------------
-  // Language: the user's choice, otherwise the browser's language.
-  I18N.setLanguage(settings.lang);
+  // (The language was already loaded by boot() at the end of this file.)
 
   const startView = settings.view || DEFAULT_VIEW;
   const map = L.map('map', { zoomControl: false, doubleClickZoom: false })
@@ -1233,10 +1232,10 @@ ${pts}
   }
 
   /** Switches language (null = follow the browser) and refreshes all text. */
-  function applyLanguage(code) {
+  async function applyLanguage(code) {
     settings.lang = code || null;
     saveSettings();
-    I18N.setLanguage(settings.lang);
+    await I18N.setLanguage(settings.lang);
     const zc = zoomControl.getContainer();
     [['.leaflet-control-zoom-in', 'zoomIn'], ['.leaflet-control-zoom-out', 'zoomOut']].forEach(([sel, key]) => {
       const a = zc.querySelector(sel);
@@ -1256,7 +1255,7 @@ ${pts}
     auto.value = '';
     auto.textContent = 'Auto (' + I18N.names[I18N.detectLanguage()] + ')';
     select.appendChild(auto);
-    Object.keys(I18N.names).forEach((code) => {
+    Object.keys(I18N.names).sort((a, b) => I18N.names[a].localeCompare(I18N.names[b])).forEach((code) => {
       const o = document.createElement('option');
       o.value = code;
       o.textContent = I18N.names[code];
@@ -1965,4 +1964,22 @@ ${pts}
   }
 
   init();
+}
+
+// Start-up: load the user's language first (English needs no download), then run.
+(function boot() {
+  let lang = null;
+  try {
+    lang = (JSON.parse(localStorage.getItem('percorso.settings.v1')) || {}).lang || null;
+  } catch (e) {
+    // no saved settings
+  }
+  const run = () => {
+    try {
+      main();
+    } finally {
+      document.documentElement.classList.add('ready'); // show the page even if something failed
+    }
+  };
+  I18N.setLanguage(lang).then(run, run);
 })();
