@@ -10,7 +10,8 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
   - Drag a point to move it, tap a point to remove it, tap the line to insert a point.
   - Undo (also <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd>) and Clear.
   - **Close loop** (return to the start) and **Out & back** (run back the same way).
-- **Snap to roads & paths** (optional): follows real streets and footpaths using the free public [OSRM](https://project-osrm.org/) servers (FOSSGIS foot profile first, OSRM demo server as a fallback). If routing is unavailable, the route falls back to straight lines.
+- **Snap to roads & paths** (on by default): the route follows the real curves of streets, footpaths, trails and cycleways, and tapped points jump onto the nearest path (up to 150 m away). It uses the free public [OSRM](https://project-osrm.org/) servers by [FOSSGIS](https://routing.openstreetmap.de/): the walking profile first, the cycling profile as a fallback. If routing is unavailable, the route falls back to straight lines.
+- **Map styles** (layers button, top right): **Trails & cycleways** ([CyclOSM](https://www.cyclosm.org), default: highlights footpaths, trails and cycle lanes), **Standard** (OpenStreetMap) and **Topographic** ([OpenTopoMap](https://opentopomap.org), contour lines). The choice is remembered.
 - **Live distance** in km (2 decimals), computed with the haversine formula.
 - **Estimated time** from your pace (min/km, e.g. `5:30`).
 - **Start and finish markers**, plus optional **km markers** along the route.
@@ -65,8 +66,8 @@ Every push to that branch redeploys the site automatically.
 
 - Routes are stored only in your browser's `localStorage`. They are not uploaded anywhere. Clearing site data or using a different browser or device means you won't see them, so use **Export all (JSON)** to keep a backup and **Import** to restore it.
 - When **Snap to roads & paths** is on, the coordinates of your route points are sent to the public OSRM routing servers to compute the path.
-- Map tiles are loaded from OpenStreetMap's tile servers. Please respect the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/). For a high-traffic deployment, switch to a dedicated tile provider by changing the `L.tileLayer` URL in `app.js`.
+- Map tiles are loaded from the CyclOSM, OpenStreetMap and OpenTopoMap tile servers, which are free community services. Please respect their usage policies (for example the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/)). For a high-traffic deployment, switch to a dedicated tile provider by changing `BASE_LAYERS` in `app.js`.
 
 ## Attribution
 
-Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. Routing by [OSRM](https://project-osrm.org/) (public servers by [FOSSGIS](https://routing.openstreetmap.de/) and the OSRM project). Map library [Leaflet](https://leafletjs.com/).
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. Map styles by [CyclOSM](https://www.cyclosm.org) and [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). Routing by [OSRM](https://project-osrm.org/) (public servers by [FOSSGIS](https://routing.openstreetmap.de/)). Map library [Leaflet](https://leafletjs.com/).
