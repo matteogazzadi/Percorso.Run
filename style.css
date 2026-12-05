@@ -121,12 +121,38 @@ html, body {
 
 .popup-btn {
   font: inherit;
+  font-weight: 600;
   border: 0;
   border-radius: 8px;
-  padding: 6px 10px;
-  background: var(--danger);
+  padding: 7px 11px;
+  background: var(--accent);
   color: #fff;
   cursor: pointer;
+}
+.popup-btn.danger { background: #b42318; }
+.popup-btn.ghost { background: #eef; color: #3730a3; }
+.popup-box { display: grid; gap: 8px; min-width: 170px; }
+.popup-box strong { font-size: 15px; }
+.popup-box small { color: #666; }
+.popup-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Saved places and search result pins on the map */
+.place-marker {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
+  font-size: 16px;
+  line-height: 1;
+}
+.search-pin {
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background: var(--accent);
+  border: 3px solid #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
 }
 
 /* ---------- Top bar ---------- */
@@ -158,6 +184,69 @@ html, body {
 }
 .logo span { color: var(--text); }
 .logo b { color: var(--accent-text); font-weight: 800; }
+
+/* ---------- Search overlay ---------- */
+.searchbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1700;
+  padding-top: var(--safe-top);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+.searchbar[hidden] { display: none; }
+.searchbar-row { display: flex; align-items: center; gap: 4px; height: 56px; padding: 0 8px; border-bottom: 1px solid var(--border); }
+.searchbar-row input { flex: 1; }
+.search-results { overflow-y: auto; padding: 8px 12px 12px; }
+.search-results .hint { padding: 6px 4px; }
+.result-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.result-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.result-list button:hover { background: var(--bg-soft); }
+.result-icon { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--bg-soft); font-size: 17px; }
+.result-text { min-width: 0; }
+.result-text b { display: block; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-text small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-heading { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 8px 4px 2px; }
+
+/* ---------- Dialog (save place) ---------- */
+.dialog {
+  border: 0;
+  border-radius: var(--radius);
+  padding: 18px;
+  width: min(92vw, 380px);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.dialog::backdrop { background: rgba(0, 0, 0, .4); }
+.dialog form { display: grid; gap: 12px; }
+.dialog h3 { margin: 0; font-size: 18px; }
+.dialog input[type="text"] { width: 100%; }
+.btn-row.end { justify-content: flex-end; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips label { position: relative; cursor: pointer; }
+.chips input { position: absolute; opacity: 0; pointer-events: none; }
+.chips label > span { display: inline-block; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--border); font-weight: 600; font-size: 14px; }
+.chips input:checked + span { border-color: var(--accent); background: var(--accent); color: #fff; }
+.chips input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------- Drawer (hamburger menu) ---------- */
 .scrim {
@@ -356,6 +445,12 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
 
 .field { display: grid; gap: 6px; }
+
+/* Planned pace row in the route panel */
+.pace-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pace-row label[for] { font-weight: 600; flex: 1 1 auto; }
+.pace-row input { width: 76px; text-align: center; }
+.place-icon { flex: none; width: 34px; height: 34px; display: grid; place-items: center; margin-left: 6px; border-radius: 50%; background: var(--bg-soft); font-size: 17px; }
 
 /* Segmented control (units, theme) */
 .segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--bg-soft); border: 1px solid var(--border); }
