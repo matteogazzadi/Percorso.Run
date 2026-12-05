@@ -11,7 +11,11 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
   - Undo (also <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd>) and Clear.
   - **Close loop** (return to the start) and **Out & back** (run back the same way).
 - **Snap to roads & paths** (on by default): the route follows the real curves of streets, footpaths, trails and cycleways, and tapped points jump onto the nearest path (up to 150 m away). It uses the free public [OSRM](https://project-osrm.org/) servers by [FOSSGIS](https://routing.openstreetmap.de/): the walking profile first, the cycling profile as a fallback. If routing is unavailable, the route falls back to straight lines.
-- **Live distance** (2 decimals, haversine formula) and **estimated time** from your pace.
+- **Live distance** (2 decimals, haversine formula) and **estimated time** from your **planned pace**, entered right in the route panel in **min/km or min/mi** (switching converts it, e.g. 5:30/km → 8:51/mi).
+- **Saved places** (🏠 Home, 💼 Work, ⭐ others), shown as pins on the map:
+  - Add one by searching an address or city, with **Save my location**, or by **long-pressing** (right-clicking) the map.
+  - Tap 🔍 in the top bar to see your places instantly, or search any address or city ([Nominatim](https://nominatim.org/), free, no key).
+  - A place's popup has **Start here** / **Add to route**.
 - **Start and finish markers**, plus optional distance markers every km (or mile).
 - **Share a route as a link** (share button in the top bar, or "Share link"): uses the phone's share sheet, or copies the link. Opening the link shows the same route, ready to save.
 - **Locate me**: on start (when no route is in progress) and with the button, the map centres on your position showing about 1 km around you.
@@ -20,10 +24,10 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
 ### Menu (☰ in the top bar)
 
 - **New route**.
+- **My places**: go to, edit, delete, add.
 - **My routes**: list with name, distance and date, plus total distance. Search, sort, load (the map zooms to fit), rename, download GPX, delete.
 - **Settings**:
   - **Units**: km or miles (miles by default for US/UK browsers).
-  - **Pace** (min/km or min/mi).
   - Distance markers on/off, and start on my location on/off.
   - **Map style**: **Trails & cycleways** ([CyclOSM](https://www.cyclosm.org), default: highlights footpaths, trails and cycle lanes), **Standard** (OpenStreetMap) or **Topographic** ([OpenTopoMap](https://opentopomap.org), contour lines for trail running).
   - **Theme**: auto (follows the system), light or dark.
@@ -76,6 +80,7 @@ Every push to that branch redeploys the site automatically.
 ## Data & privacy
 
 - Routes are stored only in your browser's `localStorage`. They are not uploaded anywhere. Clearing site data or using a different browser or device means you won't see them, so use **Export all (JSON)** to keep a backup and **Import** to restore it.
+- Address search sends what you type (and the visible map area, to rank nearby results first) to OpenStreetMap's Nominatim service. Saving a place may also look up its address there. Nominatim is only called when you press Search or save a place.
 - When **Snap to roads & paths** is on, the coordinates of your route points are sent to the public OSRM routing servers to compute the path.
 - Map tiles are loaded from the CyclOSM, OpenStreetMap and OpenTopoMap tile servers, which are free community services. Please respect their usage policies (for example the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/)). For a high-traffic deployment, switch to a dedicated tile provider by changing `BASE_LAYERS` in `app.js`.
 

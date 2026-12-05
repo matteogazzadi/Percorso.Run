@@ -23,6 +23,7 @@
     routes: 'percorso.routes.v1',     // array of saved routes
     settings: 'percorso.settings.v1', // toggles, pace, last map view
     draft: 'percorso.draft.v1',       // route being edited (survives reloads)
+    places: 'percorso.places.v1',     // saved places (Home, Work, ...)
   };
 
   // Free OSRM servers by FOSSGIS, tried in order. The foot profile uses
@@ -139,6 +140,12 @@
   }
 
   /** Parses a pace like "5:30", "5", "5.5" into seconds per km (or null). */
+  /** Seconds per unit -> "m:ss". */
+  function formatPace(sec) {
+    const s = Math.round(sec);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
   function parsePace(text) {
     const t = String(text || '').trim().replace(',', '.');
     let m = t.match(/^(\d{1,2}):([0-5]?\d)$/);
@@ -284,6 +291,8 @@
   const pendingLine = L.polyline([], { color: COLORS.route, weight: 4, opacity: 0.7, dashArray: '6 8', interactive: false }).addTo(map);
   const kmLayer = L.layerGroup().addTo(map);
   const markerLayer = L.layerGroup().addTo(map);
+  const placesLayer = L.layerGroup().addTo(map);
+  let searchMarker = null;
   let locateLayer = null;
   let locateButton = null;
 
@@ -328,6 +337,11 @@
   map.on('popupopen', () => { popupIsOpen = true; });
   map.on('popupclose', () => { popupIsOpen = false; });
   map.on('preclick', () => { ignoreNextClick = popupIsOpen; });
+  // Long-press (phone) or right-click (desktop): save that spot as a place.
+  map.on('contextmenu', (e) => {
+    showSpotPopup(e.latlng, null, { name: '', address: '' });
+  });
+
   map.on('click', (e) => {
     if (ignoreNextClick) { ignoreNextClick = false; return; }
     addWaypoint(e.latlng);
@@ -675,7 +689,7 @@
       marker.on('click', () => {
         const box = document.createElement('div');
         const btn = document.createElement('button');
-        btn.className = 'popup-btn';
+        btn.className = 'popup-btn danger';
         btn.type = 'button';
         btn.textContent = t('removePoint');
         btn.addEventListener('click', () => removeWaypoint(i));
@@ -757,10 +771,10 @@
     const meters = totalDistance();
     $('distance').textContent = formatDist(meters);
     $('distUnit').textContent = unitLabel();
-    $('paceUnit').textContent = `(min/${unitLabel()})`;
     const pace = parsePace(settings.pace);
     $('paceInput').setAttribute('aria-invalid', settings.pace && pace === null ? 'true' : 'false');
     $('duration').textContent = pace && meters > 0 ? formatDuration((meters / unitLength()) * pace) : '–';
+    $('timeLabel').textContent = pace ? t('estTimeAt', { pace: `${formatPace(pace)}/${unitLabel()}` }) : t('estTime');
   }
 
   function renderControls() {
@@ -1199,8 +1213,9 @@ ${pts}
     const links = {
       osm: ['OpenStreetMap', 'https://www.openstreetmap.org/copyright'],
       osrm: ['OSRM', 'https://project-osrm.org/'],
+      nominatim: ['Nominatim', 'https://nominatim.org/'],
     };
-    [t('creditsMap'), ' ', t('creditsRouting')].forEach((text) => {
+    [t('creditsMap'), ' ', t('creditsRouting'), ' ', t('creditsSearch')].forEach((text) => {
       text.split(/(\{\w+\})/).forEach((part) => {
         const key = part.replace(/[{}]/g, '');
         if (part.startsWith('{') && links[key]) {
@@ -1232,6 +1247,7 @@ ${pts}
     renderCredits();
     render();
     renderList();
+    renderPlaces();
   }
 
   function initLanguagePicker() {
@@ -1345,6 +1361,382 @@ ${pts}
     if (!confirm(t('wipeConfirm'))) return;
     Object.values(STORAGE).forEach((key) => localStorage.removeItem(key));
     location.reload();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Units (km / miles). Switching converts the planned pace, e.g. 5:30/km -> 8:51/mi.
+  // ---------------------------------------------------------------------------
+  function syncUnitRadios() {
+    document.querySelectorAll('input[name="units"], input[name="unitsPanel"]').forEach((input) => {
+      input.checked = input.value === settings.units;
+    });
+  }
+
+  function setUnits(units) {
+    if (units !== 'km' && units !== 'mi') return;
+    if (units !== settings.units) {
+      const pace = parsePace(settings.pace);
+      if (pace) {
+        const converted = units === 'mi' ? pace * (MILE / 1000) : pace * (1000 / MILE);
+        settings.pace = formatPace(converted);
+        $('paceInput').value = settings.pace;
+      }
+      settings.units = units;
+      saveSettings();
+    }
+    syncUnitRadios();
+    render();
+    renderList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Saved places (Home, Work, ...): shown on the map and in search
+  //   place = { id, name, type: 'home' | 'work' | 'other', lat, lng, address }
+  // ---------------------------------------------------------------------------
+  const PLACE_ICONS = { home: '🏠', work: '💼', other: '⭐' };
+  const placeIcon = (type) => PLACE_ICONS[type] || PLACE_ICONS.other;
+
+  function loadPlaces() {
+    const places = readJSON(STORAGE.places, []);
+    return Array.isArray(places) ? places.filter((p) => p && isPair([p.lat, p.lng])) : [];
+  }
+
+  const storePlaces = (places) => writeJSON(STORAGE.places, places);
+
+  /** Small popup with actions for a spot on the map (place, search result, long-press). */
+  function showSpotPopup(latlng, place, info) {
+    const box = document.createElement('div');
+    box.className = 'popup-box';
+    const title = place ? `${placeIcon(place.type)} ${place.name}` : info.name;
+    if (title) {
+      const strong = document.createElement('strong');
+      strong.textContent = title;
+      box.appendChild(strong);
+    }
+    const address = place ? place.address : info.address;
+    if (address) {
+      const small = document.createElement('small');
+      small.textContent = address;
+      box.appendChild(small);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'popup-actions';
+    const button = (label, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'popup-btn ' + cls;
+      b.textContent = label;
+      b.addEventListener('click', () => { map.closePopup(); fn(); });
+      actions.appendChild(b);
+    };
+    // Start a route here, or add this spot to the current route.
+    button(state.waypoints.length ? t('addToRoute') : t('startHere'), '', () => addWaypoint(L.latLng(latlng.lat, latlng.lng)));
+    if (place) {
+      button(t('edit'), 'ghost', () => openPlaceDialog(place));
+    } else {
+      button(t('saveAsPlace'), 'ghost', () => openPlaceDialog({ lat: latlng.lat, lng: latlng.lng, name: info.name, address: info.address }));
+    }
+    box.appendChild(actions);
+    L.popup({ offset: [0, -12], maxWidth: 260 }).setLatLng(latlng).setContent(box).openOn(map);
+  }
+
+  /** Draws place pins on the map and the list in the menu. */
+  function renderPlaces() {
+    const places = loadPlaces();
+    placesLayer.clearLayers();
+    places.forEach((p) => {
+      const m = L.marker([p.lat, p.lng], {
+        icon: L.divIcon({ className: 'place-marker', html: placeIcon(p.type), iconSize: [32, 32] }),
+        title: p.name,
+        keyboard: false,
+        bubblingMouseEvents: false,
+        zIndexOffset: -500,
+      });
+      m.on('click', () => showSpotPopup(L.latLng(p.lat, p.lng), p));
+      placesLayer.addLayer(m);
+    });
+
+    const list = $('placeList');
+    list.replaceChildren();
+    $('emptyPlaces').hidden = places.length > 0;
+    places.forEach((p) => {
+      const li = document.createElement('li');
+      li.className = 'route-item';
+      const icon = document.createElement('span');
+      icon.className = 'place-icon';
+      icon.textContent = placeIcon(p.type);
+      const main = document.createElement('button');
+      main.type = 'button';
+      main.className = 'route-main';
+      main.title = t('goToPlace');
+      const name = document.createElement('span');
+      name.className = 'route-name';
+      name.textContent = p.name;
+      const meta = document.createElement('span');
+      meta.className = 'route-meta';
+      meta.textContent = p.address || `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
+      main.append(name, meta);
+      main.addEventListener('click', () => { closeDrawer(); goToPlace(p); });
+      li.append(icon, main);
+      const action = (cls, titleKey, svg, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mini-btn ' + cls;
+        b.title = t(titleKey);
+        b.setAttribute('aria-label', `${t(titleKey)}: ${p.name}`);
+        b.innerHTML = svg;
+        b.addEventListener('click', fn);
+        li.appendChild(b);
+      };
+      action('', 'edit', ICONS.edit, () => openPlaceDialog(p));
+      action('del', 'delete', ICONS.del, () => deletePlace(p.id));
+      list.appendChild(li);
+    });
+  }
+
+  function goToPlace(p) {
+    if (isMobile()) setPanelOpen(false);
+    map.setView([p.lat, p.lng], Math.max(map.getZoom(), 16));
+    showSpotPopup(L.latLng(p.lat, p.lng), p);
+  }
+
+  function deletePlace(id) {
+    const places = loadPlaces();
+    const p = places.find((x) => x.id === id);
+    if (!p || !confirm(t('deletePlaceConfirm', { name: p.name }))) return;
+    storePlaces(places.filter((x) => x.id !== id));
+    renderPlaces();
+    toast(t('placeDeleted', { name: p.name }));
+  }
+
+  // The save/edit dialog. `draft` has lat/lng and optionally id, name, type, address.
+  let placeDraft = null;
+
+  function openPlaceDialog(draft) {
+    placeDraft = Object.assign({ type: draft.id ? 'other' : null }, draft);
+    const places = loadPlaces();
+    // Suggest Home first, then Work, if they are not saved yet.
+    if (!placeDraft.type) {
+      placeDraft.type = !places.some((p) => p.type === 'home') ? 'home'
+        : !places.some((p) => p.type === 'work') ? 'work' : 'other';
+    }
+    $('placeDialogTitle').textContent = draft.id ? t('editPlace') : t('savePlace');
+    $('placeAddress').textContent = placeDraft.address || '';
+    $('placeAddress').hidden = !placeDraft.address;
+    document.querySelectorAll('input[name="placeType"]').forEach((r) => { r.checked = r.value === placeDraft.type; });
+    $('placeName').value = draft.id ? draft.name
+      : (placeDraft.type === 'other' ? (draft.name || '') : t(placeDraft.type === 'home' ? 'placeHome' : 'placeWork'));
+    $('placeDialog').showModal();
+    // Fill in the address in the background if we don't have it yet.
+    if (!placeDraft.address) {
+      const forDraft = placeDraft;
+      reverseGeocode(forDraft.lat, forDraft.lng).then((addr) => {
+        if (addr && placeDraft === forDraft && $('placeDialog').open) {
+          forDraft.address = addr;
+          $('placeAddress').textContent = addr;
+          $('placeAddress').hidden = false;
+        }
+      });
+    }
+  }
+
+  function initPlaceDialog() {
+    const typeNames = () => [t('placeHome'), t('placeWork')];
+    document.querySelectorAll('input[name="placeType"]').forEach((r) => {
+      r.addEventListener('change', () => {
+        placeDraft.type = r.value;
+        // Swap the default name, but never overwrite one the user typed.
+        const name = $('placeName').value.trim();
+        if (!name || typeNames().includes(name)) {
+          $('placeName').value = r.value === 'home' ? t('placeHome') : r.value === 'work' ? t('placeWork') : '';
+          if (r.value === 'other') $('placeName').focus();
+        }
+      });
+    });
+    $('placeCancel').addEventListener('click', () => $('placeDialog').close());
+    $('placeForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = $('placeName').value.trim().slice(0, 60);
+      if (!name || !placeDraft) return;
+      const places = loadPlaces();
+      const data = {
+        name,
+        type: placeDraft.type || 'other',
+        lat: round6(placeDraft.lat),
+        lng: round6(placeDraft.lng),
+        address: placeDraft.address || '',
+      };
+      const existing = placeDraft.id && places.find((p) => p.id === placeDraft.id);
+      if (existing) Object.assign(existing, data);
+      else places.push(Object.assign({ id: uid(), createdAt: Date.now() }, data));
+      if (!storePlaces(places)) return;
+      $('placeDialog').close();
+      if (searchMarker) { map.removeLayer(searchMarker); searchMarker = null; }
+      renderPlaces();
+      toast(t('placeSaved', { name }));
+    });
+  }
+
+  /** "Use my location" in the menu: save where you are now as a place. */
+  function addPlaceHere() {
+    if (!navigator.geolocation) return toast(t('noGeo'));
+    toast(t('locating'));
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        closeDrawer();
+        openPlaceDialog({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      },
+      (err) => toast(err.code === 1 ? t('geoDenied') : t('geoFailed')),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Address search (Nominatim, OpenStreetMap's free geocoder; no key needed).
+  // Only runs when the user presses Search, as its usage policy asks.
+  // ---------------------------------------------------------------------------
+  const NOMINATIM = 'https://nominatim.openstreetmap.org';
+  let searchMode = 'go'; // 'go' = fly there; 'add' = save the result as a place
+
+  async function geocode(query) {
+    const b = map.getBounds();
+    const params = new URLSearchParams({
+      format: 'jsonv2',
+      q: query,
+      limit: '6',
+      'accept-language': I18N.lang,
+      viewbox: [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map((x) => x.toFixed(4)).join(','),
+    });
+    const res = await fetchWithTimeout(`${NOMINATIM}/search?${params}`, ROUTE_TIMEOUT_MS);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    return (Array.isArray(data) ? data : []).map((r) => ({
+      name: r.name || String(r.display_name || '').split(',')[0],
+      address: r.display_name || '',
+      lat: parseFloat(r.lat),
+      lng: parseFloat(r.lon),
+      bbox: Array.isArray(r.boundingbox) ? r.boundingbox.map(parseFloat) : null, // [south, north, west, east]
+    })).filter((r) => isPair([r.lat, r.lng]));
+  }
+
+  /** Best-effort address for a point (null if unavailable). */
+  async function reverseGeocode(lat, lng) {
+    try {
+      const params = new URLSearchParams({ format: 'jsonv2', lat: String(lat), lon: String(lng), zoom: '18', 'accept-language': I18N.lang });
+      const res = await fetchWithTimeout(`${NOMINATIM}/reverse?${params}`, ROUTE_TIMEOUT_MS);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data && data.display_name ? data.display_name : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function openSearch(mode) {
+    searchMode = mode || 'go';
+    closeDrawer();
+    $('searchBar').hidden = false;
+    $('searchQuery').value = '';
+    $('searchQuery').placeholder = searchMode === 'add' ? t('searchToAdd') : t('searchPlaceholder');
+    renderSuggestions('');
+    setTimeout(() => $('searchQuery').focus(), 50);
+  }
+
+  function closeSearch() {
+    $('searchBar').hidden = true;
+    $('searchStatus').hidden = true;
+    $('searchList').replaceChildren();
+  }
+
+  function setSearchStatus(text) {
+    $('searchStatus').hidden = !text;
+    $('searchStatus').textContent = text || '';
+  }
+
+  /** One row in the search list. */
+  function resultRow(icon, title, subtitle, onPick) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    const i = document.createElement('span');
+    i.className = 'result-icon';
+    i.textContent = icon;
+    const txt = document.createElement('span');
+    txt.className = 'result-text';
+    const strong = document.createElement('b');
+    strong.textContent = title;
+    const small = document.createElement('small');
+    small.textContent = subtitle || '';
+    txt.append(strong, small);
+    b.append(i, txt);
+    b.addEventListener('click', onPick);
+    li.appendChild(b);
+    return li;
+  }
+
+  function heading(text) {
+    const li = document.createElement('li');
+    li.className = 'result-heading';
+    li.textContent = text;
+    return li;
+  }
+
+  /** Saved places that match what is typed (all of them when empty). */
+  function renderSuggestions(query) {
+    const list = $('searchList');
+    list.replaceChildren();
+    setSearchStatus('');
+    if (searchMode === 'go') {
+      const q = query.trim().toLowerCase();
+      const places = loadPlaces().filter((p) => !q || p.name.toLowerCase().includes(q) || (p.address || '').toLowerCase().includes(q));
+      if (places.length) {
+        list.appendChild(heading(t('myPlaces')));
+        places.forEach((p) => list.appendChild(resultRow(placeIcon(p.type), p.name, p.address, () => { closeSearch(); goToPlace(p); })));
+      }
+      if (!q && !places.length) setSearchStatus(t('searchHint'));
+    } else if (!query.trim()) {
+      setSearchStatus(t('searchHint'));
+    }
+  }
+
+  async function runSearch(query) {
+    const q = query.trim();
+    if (q.length < 2) return;
+    renderSuggestions(q);
+    setSearchStatus(t('searching'));
+    let results;
+    try {
+      results = await geocode(q);
+    } catch (e) {
+      setSearchStatus(t('searchFailed'));
+      return;
+    }
+    if ($('searchQuery').value.trim() !== q) return; // user typed something else meanwhile
+    setSearchStatus(results.length ? '' : t('noResults'));
+    const list = $('searchList');
+    if (results.length) list.appendChild(heading(t('searchResults')));
+    results.forEach((r) => list.appendChild(resultRow('📍', r.name, r.address, () => pickResult(r))));
+  }
+
+  function pickResult(r) {
+    closeSearch();
+    if (isMobile()) setPanelOpen(false);
+    if (r.bbox && r.bbox.every(isNum) && (r.bbox[1] - r.bbox[0] > 0.01 || r.bbox[3] - r.bbox[2] > 0.01)) {
+      // A city or area: show all of it.
+      map.fitBounds([[r.bbox[0], r.bbox[2]], [r.bbox[1], r.bbox[3]]], { maxZoom: 16 });
+    } else {
+      map.setView([r.lat, r.lng], Math.max(map.getZoom(), 16));
+    }
+    if (searchMarker) map.removeLayer(searchMarker);
+    searchMarker = L.marker([r.lat, r.lng], {
+      icon: L.divIcon({ className: 'search-pin', iconSize: [26, 26], iconAnchor: [13, 31] }),
+      keyboard: false,
+      bubblingMouseEvents: false,
+    }).addTo(map);
+    const ll = L.latLng(r.lat, r.lng);
+    searchMarker.on('click', () => showSpotPopup(ll, null, r));
+    if (searchMode === 'add') openPlaceDialog({ lat: r.lat, lng: r.lng, name: r.name, address: r.address });
+    else showSpotPopup(ll, null, r);
   }
 
   // ---------------------------------------------------------------------------
@@ -1467,7 +1859,10 @@ ${pts}
     $('autoLocateToggle').checked = settings.autoLocate;
     applyTheme();
     renderMapStyles();
-    bindRadios('units', 'units', () => { render(); renderList(); });
+    syncUnitRadios();
+    document.querySelectorAll('input[name="units"], input[name="unitsPanel"]').forEach((input) => {
+      input.addEventListener('change', () => setUnits(input.value));
+    });
     bindRadios('theme', 'theme', applyTheme);
     // Follow system light/dark changes while on "Auto".
     if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
@@ -1475,6 +1870,16 @@ ${pts}
       settings.autoLocate = e.target.checked;
       saveSettings();
     });
+
+    // Places & search
+    initPlaceDialog();
+    renderPlaces();
+    $('searchBtn').addEventListener('click', () => openSearch('go'));
+    $('addPlaceBtn').addEventListener('click', () => openSearch('add'));
+    $('addHereBtn').addEventListener('click', addPlaceHere);
+    $('searchClose').addEventListener('click', closeSearch);
+    $('searchForm').addEventListener('submit', (e) => { e.preventDefault(); runSearch($('searchQuery').value); });
+    $('searchQuery').addEventListener('input', (e) => renderSuggestions(e.target.value));
 
     // Menu
     $('menuBtn').addEventListener('click', openDrawer);
@@ -1530,7 +1935,7 @@ ${pts}
 
     // Esc closes the menu; Ctrl/Cmd+Z = undo (when not typing in a field).
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeDrawer();
+      if (e.key === 'Escape') { closeDrawer(); closeSearch(); }
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing) {
         e.preventDefault();

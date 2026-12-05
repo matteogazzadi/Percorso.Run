@@ -23,10 +23,30 @@
       <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M8 23c4-1 4-8 8-8s4 6 8-6" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>
       <span>Percorso<b>.run</b></span>
     </a>
+    <button id="searchBtn" class="icon-btn flat" type="button" data-i18n-title="search" title="Search">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+    </button>
     <button id="shareBtn" class="icon-btn flat" type="button" data-i18n-title="share" title="Share">
       <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>
     </button>
   </header>
+
+  <!-- Search overlay (covers the top bar): saved places + address search -->
+  <div id="searchBar" class="searchbar" hidden>
+    <form id="searchForm" class="searchbar-row" role="search">
+      <button id="searchClose" class="icon-btn flat" type="button" data-i18n-title="closeSearch" title="Close">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <input id="searchQuery" type="search" autocomplete="off" enterkeyhint="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search address, city or place">
+      <button class="icon-btn flat" type="submit" data-i18n-title="search" title="Search">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      </button>
+    </form>
+    <div class="search-results">
+      <p id="searchStatus" class="hint" hidden></p>
+      <ul id="searchList" class="result-list"></ul>
+    </div>
+  </div>
 
   <!-- Full-screen map -->
   <main id="map" data-i18n-label="mapLabel" aria-label="Map. Click or tap to add route points."></main>
@@ -40,7 +60,7 @@
       </div>
       <div class="stat">
         <span class="stat-value" id="duration">–</span>
-        <span class="stat-label" data-i18n="estTime">Est. time</span>
+        <span class="stat-label" id="timeLabel" data-i18n="estTime">Est. time</span>
       </div>
       <button id="undoBtn" class="icon-btn" type="button" data-i18n-title="undo" title="Undo (Ctrl+Z)">
         <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>
@@ -53,6 +73,14 @@
     <div id="panelBody" class="panel-body">
       <section class="card">
         <p class="hint" id="hint" data-i18n="hint">Tap the map to add points. Drag a point to move it, tap it to remove it, tap the line to insert one.</p>
+        <div class="pace-row">
+          <label for="paceInput" data-i18n="plannedPace">Planned pace</label>
+          <input id="paceInput" type="text" inputmode="decimal" placeholder="5:30" autocomplete="off" maxlength="6">
+          <div class="segmented" role="radiogroup" data-i18n-label="units">
+            <label><input type="radio" name="unitsPanel" value="km"><span>min/km</span></label>
+            <label><input type="radio" name="unitsPanel" value="mi"><span>min/mi</span></label>
+          </div>
+        </div>
         <label class="switch">
           <input type="checkbox" id="snapToggle">
           <span class="switch-ui" aria-hidden="true"></span>
@@ -101,6 +129,17 @@
         <span data-i18n="newRoute">New route</span>
       </button>
 
+      <!-- Saved places -->
+      <section class="card">
+        <h2 data-i18n="myPlaces">My places</h2>
+        <ul id="placeList" class="route-list"></ul>
+        <p id="emptyPlaces" class="hint" data-i18n="noPlaces">No saved places yet.</p>
+        <div class="btn-row">
+          <button id="addPlaceBtn" type="button" class="btn" data-i18n="addPlace">Add place</button>
+          <button id="addHereBtn" type="button" class="btn" data-i18n="useMyLocation">Use my location</button>
+        </div>
+      </section>
+
       <!-- Saved routes -->
       <section class="card">
         <h2><span data-i18n="myRoutes">My routes</span> <span id="routeCount" class="count"></span></h2>
@@ -130,11 +169,6 @@
             <label><input type="radio" name="units" value="mi"><span>mi</span></label>
           </div>
         </div>
-
-        <label class="field inline">
-          <span><span data-i18n="pace">Pace</span> <small id="paceUnit">(min/km)</small></span>
-          <input id="paceInput" type="text" inputmode="decimal" placeholder="5:30" autocomplete="off" maxlength="6">
-        </label>
 
         <label class="switch">
           <input type="checkbox" id="kmToggle">
@@ -183,6 +217,24 @@
       <footer class="credits" id="credits"></footer>
     </div>
   </nav>
+
+  <!-- Save / edit a place -->
+  <dialog id="placeDialog" class="dialog">
+    <form id="placeForm" method="dialog">
+      <h3 id="placeDialogTitle" data-i18n="savePlace">Save place</h3>
+      <p id="placeAddress" class="hint"></p>
+      <div class="chips" role="radiogroup">
+        <label><input type="radio" name="placeType" value="home"><span>🏠 <span data-i18n="placeHome">Home</span></span></label>
+        <label><input type="radio" name="placeType" value="work"><span>💼 <span data-i18n="placeWork">Work</span></span></label>
+        <label><input type="radio" name="placeType" value="other"><span>⭐ <span data-i18n="placeOther">Other</span></span></label>
+      </div>
+      <input id="placeName" type="text" maxlength="60" required data-i18n-placeholder="placeName" placeholder="Name">
+      <div class="btn-row end">
+        <button type="button" class="btn" id="placeCancel" data-i18n="cancel">Cancel</button>
+        <button type="submit" class="btn primary" data-i18n="save">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
