@@ -31,7 +31,7 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
   - Distance markers on/off, and start on my location on/off.
   - **Map style**: **Trails & cycleways** ([CyclOSM](https://www.cyclosm.org), default: highlights footpaths, trails and cycle lanes), **Standard** (OpenStreetMap) or **Topographic** ([OpenTopoMap](https://opentopomap.org), contour lines for trail running).
   - **Theme**: auto (follows the system), light or dark.
-  - **Language**: English, Italiano, Deutsch, Français, Español. Detected from the browser (English if none match). Dates and decimal separators follow the language.
+  - **Language**: 31 languages — English, all official EU languages (Bulgarian, Croatian, Czech, Danish, Dutch, Estonian, Finnish, French, German, Greek, Hungarian, Irish, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish), plus Catalan, Norwegian, Serbian, Russian, Ukrainian and Chinese (Simplified and Traditional). Detected from the browser (English if none match); only the chosen language file is downloaded. Dates and decimal separators follow the language.
 - **Backup**: export all routes as JSON, import JSON backups or a **GPX** track.
 - **Delete all data**.
 
@@ -47,13 +47,14 @@ Layout is mobile-first: top bar with logo and menu, full-screen map, the route p
 ```
 index.html   page structure
 style.css    styles (mobile-first; colors are CSS variables at the top)
-i18n.js      translations and language detection
+i18n.js      English strings, language detection and lazy loader
+i18n/*.js    one file per language (loaded on demand)
 app.js       all app logic (commented, organized in sections)
 ```
 
 ### Adding a language
 
-Open `i18n.js`, copy the `en` block, translate the values, and add the language code and name to `LANGUAGE_NAMES`.
+Copy `i18n/it.js` to `i18n/<code>.js`, change the code in `I18N.add('<code>', …)`, translate the values (keep `{placeholders}` as they are), and add the code and native name to `LANGUAGE_NAMES` in `i18n.js`.
 
 ## Run locally
 
