@@ -16,7 +16,7 @@ Percorso.run is a single-page web app that runs entirely in your browser: no bac
 - **Start and finish markers**, plus optional **km markers** along the route.
 - **Saved routes**: save with a name, then list (name, distance, date), search, sort, load (the map zooms to fit), rename, update, or delete.
 - **Backup**: export all routes as JSON, import JSON backups, export any route as **GPX**, and import a **GPX** track.
-- **Locate me** button using your browser's geolocation.
+- **Locate me**: on start (when no route is in progress) and with the button, the map centres on your position showing about 1 km around you.
 - The route you're drawing is kept automatically, so a reload doesn't lose it.
 - Mobile-first: full-screen map with a bottom sheet (swipe or tap to open), and a floating panel on desktop. Supports dark mode.
 - **5 languages**: English, Italiano, Deutsch, Français, Español. The language is detected from your browser (English if none match) and can be changed from the **Language** menu at the bottom of the panel. Dates and decimal separators follow the chosen language.
