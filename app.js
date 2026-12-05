@@ -25,14 +25,45 @@
     draft: 'percorso.draft.v1',       // route being edited (survives reloads)
   };
 
-  // Free OSRM servers, tried in order. The FOSSGIS one has a real foot profile;
-  // the OSRM demo server is a fallback (car profile, but still follows roads).
+  // Free OSRM servers by FOSSGIS, tried in order. The foot profile uses
+  // footpaths, trails, tracks and cycleways; the bike profile is a fallback.
+  // (Car routing is deliberately not used: it avoids paths and follows one-ways.)
   const ROUTERS = [
     'https://routing.openstreetmap.de/routed-foot/route/v1/driving',
-    'https://router.project-osrm.org/route/v1/foot',
+    'https://routing.openstreetmap.de/routed-bike/route/v1/driving',
   ];
+
+  // Map styles (all free, no API key). The default highlights trails and cycleways.
+  const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  const BASE_LAYERS = {
+    trails: {
+      nameKey: 'mapTrails',
+      url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
+      options: {
+        maxZoom: 20,
+        subdomains: 'abc',
+        attribution: '<a href="https://www.cyclosm.org">CyclOSM</a> | ' + OSM_ATTR,
+      },
+    },
+    standard: {
+      nameKey: 'mapStandard',
+      url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      options: { maxZoom: 19, attribution: OSM_ATTR },
+    },
+    topo: {
+      nameKey: 'mapTopo',
+      url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+      options: {
+        maxZoom: 17,
+        subdomains: 'abc',
+        attribution: OSM_ATTR + ', SRTM | <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+      },
+    },
+  };
   const ROUTE_TIMEOUT_MS = 10000;
+  const SNAP_POINT_MAX_M = 150; // a tapped point jumps onto a path at most this far away
   const HISTORY_LIMIT = 100;
+  const LOCATE_RADIUS_M = 1000; // "Locate me" shows about 1 km all around you
   const DEFAULT_VIEW = { lat: 46, lng: 11, zoom: 5 };
   const COLORS = { route: '#6d5dfc', casing: '#ffffff' };
 
@@ -148,10 +179,16 @@
   // ---------------------------------------------------------------------------
   // State
   // ---------------------------------------------------------------------------
+  const storedSettings = readJSON(STORAGE.settings, {}) || {};
   const settings = Object.assign(
-    { snap: false, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new', lang: null },
-    readJSON(STORAGE.settings, {})
+    { snap: true, kmMarkers: true, pace: '6:00', view: null, panelOpen: true, sort: 'new', lang: null, baseLayer: 'trails' },
+    storedSettings,
+    { v: 2 }
   );
+  // Settings saved by the first version: turn on snapping and the trails map once.
+  if (!storedSettings.v || storedSettings.v < 2) {
+    Object.assign(settings, { snap: true, baseLayer: 'trails' });
+  }
   const saveSettings = () => writeJSON(STORAGE.settings, settings);
 
   const state = {
@@ -211,10 +248,24 @@
 
   const zoomControl = L.control.zoom({ position: 'topright', zoomInTitle: t('zoomIn'), zoomOutTitle: t('zoomOut') }).addTo(map);
 
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  }).addTo(map);
+  // Base maps + a switcher (top right). The choice is remembered.
+  const baseLayers = {};
+  Object.keys(BASE_LAYERS).forEach((key) => {
+    const def = BASE_LAYERS[key];
+    baseLayers[key] = L.tileLayer(def.url, def.options);
+  });
+  (baseLayers[settings.baseLayer] || baseLayers.trails).addTo(map);
+  let layersControl = null;
+  function buildLayersControl() {
+    if (layersControl) layersControl.remove();
+    const named = {};
+    Object.keys(BASE_LAYERS).forEach((key) => { named[t(BASE_LAYERS[key].nameKey)] = baseLayers[key]; });
+    layersControl = L.control.layers(named, null, { position: 'topright' }).addTo(map);
+  }
+  map.on('baselayerchange', (e) => {
+    settings.baseLayer = Object.keys(baseLayers).find((k) => baseLayers[k] === e.layer) || 'trails';
+    saveSettings();
+  });
 
   // A white "casing" under the coloured line makes the route readable on any
   // background. The casing is wide, so it is also the tap target for inserting points.
@@ -224,6 +275,7 @@
   const kmLayer = L.layerGroup().addTo(map);
   const markerLayer = L.layerGroup().addTo(map);
   let locateLayer = null;
+  let locateButton = null;
 
   // Custom buttons under the zoom control: "locate me" and "fit route".
   const MapButtons = L.Control.extend({
@@ -241,9 +293,9 @@
         L.DomEvent.on(a, 'click', (e) => { L.DomEvent.preventDefault(e); onClick(a); });
         return a;
       };
-      make('locateMe',
+      locateButton = make('locateMe',
         '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
-        locateMe);
+        () => locateMe(false));
       make('zoomToRoute',
         '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
         () => fitRoute(true));
@@ -252,6 +304,7 @@
     },
   });
   new MapButtons().addTo(map);
+  buildLayersControl();
 
   // Remember the last map position between visits.
   map.on('moveend', () => {
@@ -422,9 +475,13 @@
     }
   }
 
-  /** Asks the routing servers for a walking path from a to b. Returns [[lat, lng]]. */
+  /**
+   * Asks the routing servers for a walking path from a to b.
+   * Returns { line: [[lat, lng]], start: [lat, lng], end: [lat, lng] } where
+   * start/end are a and b moved onto the nearest path.
+   */
   async function fetchRoute(a, b) {
-    if (a.equals(b)) return [[a.lat, a.lng], [b.lat, b.lng]];
+    if (a.equals(b)) return { line: [[a.lat, a.lng], [b.lat, b.lng]], start: [a.lat, a.lng], end: [b.lat, b.lng] };
     const coords = `${a.lng.toFixed(6)},${a.lat.toFixed(6)};${b.lng.toFixed(6)},${b.lat.toFixed(6)}`;
     for (const base of routerOrder.slice()) {
       try {
@@ -435,8 +492,8 @@
         // Prefer the server that answered next time.
         routerOrder = [base].concat(routerOrder.filter((r) => r !== base));
         const line = data.routes[0].geometry.coordinates.map((c) => [c[1], c[0]]);
-        // Connect the exact clicked points to the road so markers sit on the line.
-        return [[a.lat, a.lng]].concat(line, [[b.lat, b.lng]]);
+        if (line.length < 2) throw new Error('Empty route');
+        return { line, start: line[0], end: line[line.length - 1] };
       } catch (e) {
         // try the next server
       }
@@ -458,9 +515,9 @@
         if (i < 0 || seg.ver !== ver) return; // removed or superseded meanwhile
         const a = state.waypoints[i];
         const b = state.waypoints[i + 1];
-        let coords;
+        let result;
         try {
-          coords = await fetchRoute(a, b);
+          result = await fetchRoute(a, b);
         } catch (err) {
           i = state.segments.indexOf(seg);
           if (i >= 0 && seg.ver === ver) setStraight(seg, i);
@@ -473,8 +530,11 @@
         }
         i = state.segments.indexOf(seg);
         if (i < 0 || seg.ver !== ver) return;
-        if (!state.waypoints[i].equals(a) || !state.waypoints[i + 1].equals(b)) return;
-        seg.coords = coords;
+        if (!state.waypoints[i].equals(a) || !state.waypoints[i + 1].equals(b)) {
+          if (!isDragging) requestRoute(seg); // a point moved meanwhile: ask again
+          return;
+        }
+        seg.coords = attachEnds(i, result);
         seg.snapped = true;
       } finally {
         if (seg.ver === ver) seg.pending = false;
@@ -483,6 +543,36 @@
         render();
       }
     });
+  }
+
+  /**
+   * Makes the route sit on the path: a tapped point is moved onto the path when
+   * that doesn't break the neighbouring segment (it has no neighbour, or the
+   * neighbour is still waiting to be routed). Otherwise a short connector joins
+   * the point to the path. Returns the segment geometry.
+   */
+  function attachEnds(i, result) {
+    const coords = result.line.slice();
+    const segs = state.segments;
+    const canMove = (k, otherSeg, snapped) => !isDragging &&
+      (!otherSeg || otherSeg.pending) &&
+      haversine([state.waypoints[k].lat, state.waypoints[k].lng], snapped) <= SNAP_POINT_MAX_M;
+
+    // Start point (waypoint i), shared with the previous segment.
+    if (canMove(i, segs[i - 1], result.start)) {
+      state.waypoints[i] = L.latLng(result.start[0], result.start[1]);
+      if (segs[i - 1]) setStraight(segs[i - 1], i - 1);
+    } else {
+      coords.unshift([state.waypoints[i].lat, state.waypoints[i].lng]);
+    }
+    // End point (waypoint i + 1), shared with the next segment.
+    if (canMove(i + 1, segs[i + 1], result.end)) {
+      state.waypoints[i + 1] = L.latLng(result.end[0], result.end[1]);
+      if (segs[i + 1]) setStraight(segs[i + 1], i + 1);
+    } else {
+      coords.push([state.waypoints[i + 1].lat, state.waypoints[i + 1].lng]);
+    }
+    return coords;
   }
 
   function updateBusy() {
@@ -698,10 +788,13 @@
     if (!path.length) return toast(t('drawFirst'));
     if (isMobile()) setPanelOpen(false);
     if (path.length === 1) return map.setView(path[0], Math.max(map.getZoom(), 15), { animate });
-    // On desktop, keep the route clear of the floating panel on the left.
-    const panel = $('panel');
-    const left = isMobile() ? 40 : panel.offsetWidth + 40;
-    map.fitBounds(L.latLngBounds(path), { paddingTopLeft: [left, 40], paddingBottomRight: [60, 40], maxZoom: 17, animate });
+    fitBoundsClear(L.latLngBounds(path), { maxZoom: 17, animate });
+  }
+
+  /** fitBounds that keeps the area clear of the floating panel on desktop. */
+  function fitBoundsClear(bounds, options, pad = 40) {
+    const left = isMobile() ? pad : $('panel').offsetWidth + pad;
+    map.fitBounds(bounds, Object.assign({ paddingTopLeft: [left, pad], paddingBottomRight: [pad + 20, pad] }, options));
   }
 
   // ---------------------------------------------------------------------------
@@ -1024,8 +1117,13 @@ ${pts}
   // ---------------------------------------------------------------------------
   // Geolocation
   // ---------------------------------------------------------------------------
-  function locateMe(btn) {
-    if (!navigator.geolocation) return toast(t('noGeo'));
+  /**
+   * Centres the map on the user's position, showing ~1 km all around.
+   * quiet = true is used at start-up: no messages if location is refused.
+   */
+  function locateMe(quiet) {
+    const btn = locateButton;
+    if (!navigator.geolocation) return quiet ? null : toast(t('noGeo'));
     btn.classList.add('active');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -1037,11 +1135,11 @@ ${pts}
           L.marker(ll, { icon: L.divIcon({ className: 'me-dot', iconSize: [18, 18] }), interactive: false, keyboard: false }),
         ]).addTo(map);
         if (isMobile()) setPanelOpen(false);
-        map.setView(ll, Math.max(map.getZoom(), 16));
+        fitBoundsClear(ll.toBounds(LOCATE_RADIUS_M * 2), {}, 8);
       },
       (err) => {
         btn.classList.remove('active');
-        toast(err.code === 1 ? t('geoDenied') : t('geoFailed'));
+        if (!quiet) toast(err.code === 1 ? t('geoDenied') : t('geoFailed'));
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
     );
@@ -1112,6 +1210,7 @@ ${pts}
       a.title = t(key);
       a.setAttribute('aria-label', t(key));
     });
+    buildLayersControl();
     renderCredits();
     render();
     renderList();
@@ -1204,6 +1303,8 @@ ${pts}
       $('nameInput').value = draft.name || '';
       if (!settings.view && state.waypoints.length) fitRoute(false);
     }
+    // No route in progress: start centred on the user (1 km around them).
+    if (!state.waypoints.length) locateMe(true);
 
     render();
     renderList();
